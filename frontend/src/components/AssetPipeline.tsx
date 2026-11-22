@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, Check, ChevronDown, ChevronRight, Cloud, Layers, Loader2, Lock, Plus, RefreshCw, Sparkles, Upload, X } from "lucide-react";
 import { api } from "../api";
-import { ACTIVE, pipeline, type PCheck, type PDetail, type PNew, type PProject, type PRepairPlan, type PStage, type PSubjects, type PTripo, type PVersion } from "../pipelineApi";
+import { ACTIVE, pipeline, type PCheck, type PDetail, type PNew, type PProject, type PProvider, type PRepairPlan, type PStage, type PSubjects, type PTextureEdit, type PTripo, type PVersion } from "../pipelineApi";
 import InspectViewer from "./InspectViewer";
 import ModelViewer from "./ModelViewer";
 import { Toggle } from "./ui";
@@ -129,14 +129,89 @@ function PartsPanel({ v, onEdit }: { v: PVersion; onEdit: (ops: Record<string, u
   );
 }
 
-function VersionCard({ v, waiting, compare, onCompare, onAction, onPartsEdit }: {
+const SIDES = ["front", "right", "back", "left"] as const;
+const MAP_LABEL: Record<string, string> = { base_color: "base colour", normal: "normal (tangent space)", orm: "ORM: occlusion · roughness · metallic" };
+
+// A texture version: its maps, the four side renders, and a region edit (draw a box on a side, say what to change).
+function TexturePanel({ v, edit, onEdit }: { v: PVersion; edit?: PProvider; onEdit?: (b: PTextureEdit) => Promise<void> }) {
+  const maps = v.files.filter((f) => f.role.startsWith("map:"));
+  const renders = SIDES.filter((s) => v.files.some((f) => f.role === `render_${s}`));
+  const [side, setSide] = useState<string | null>(null);
+  const [box, setBox] = useState<[number, number, number, number] | null>(null);
+  const drag = useRef<[number, number] | null>(null);       // a ref, not state: a quick drag's moves arrive before a re-render
+  const [prompt, setPrompt] = useState("");
+  const [busy, setBusy] = useState(false);
+  const t = (v.settings?.texture || {}) as Record<string, any>;
+  const ed = t.edit as Record<string, any> | undefined;
+  const at = (e: React.PointerEvent<HTMLDivElement>): [number, number] => {
+    const r = e.currentTarget.getBoundingClientRect();
+    return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))];
+  };
+  const send = async () => {
+    if (!onEdit || !side || !box || !prompt.trim()) return;
+    setBusy(true);
+    try { await onEdit({ view: side, box, prompt: prompt.trim() }); setBox(null); setPrompt(""); } finally { setBusy(false); }
+  };
+  return (
+    <div className="mt-2 text-[11.5px]">
+      {maps.length > 0 && <div className="flex flex-wrap gap-2">
+        {maps.map((f) => (
+          <a key={f.role} href={pipeline.file(v.id, f.role)} target="_blank" rel="noreferrer" className="text-center">
+            <img src={pipeline.file(v.id, f.role)} className="h-24 w-24 rounded border border-line bg-viewport object-contain" />
+            <div className="mt-0.5 w-24 truncate text-[10.5px] text-faint" title={MAP_LABEL[f.role.slice(4)] || f.role.slice(4)}>{MAP_LABEL[f.role.slice(4)] || f.role.slice(4)}</div>
+          </a>
+        ))}
+        {t.texture_size && <div className="self-center text-faint">{fmt(t.texture_size)} px{t.bake?.device ? ` · baked on ${t.bake.device}` : ""}{t.bake?.seconds ? ` in ${t.bake.seconds}s` : ""}</div>}
+      </div>}
+      {renders.length > 0 && <div className="mt-2 flex flex-wrap gap-2">
+        {renders.map((s) => (
+          <button key={s} onClick={() => { setSide(side === s ? null : s); setBox(null); }} title={edit ? "Click to edit a region of this side" : s}
+            className={`text-center ${side === s ? "ring-2 ring-gold" : ""} rounded`}>
+            <img src={pipeline.file(v.id, `render_${s}`)} className="h-24 w-24 rounded border border-line bg-viewport object-contain" />
+            <div className="text-[10.5px] text-faint">{s}</div>
+          </button>
+        ))}
+      </div>}
+      {ed && <div className="mt-2 text-faint">Region edit of the parent version: {ed.view} side, "{ed.prompt}", {fmt(ed.texels_changed)} texels rewritten ({ed.model}, seed {ed.seed}).
+        {v.files.some((f) => f.role === "edit_before") && <span className="ml-1">
+          <a className="hover:text-ink" href={pipeline.file(v.id, "edit_before")} target="_blank" rel="noreferrer">before</a> ·{" "}
+          <a className="hover:text-ink" href={pipeline.file(v.id, "edit_picture")} target="_blank" rel="noreferrer">edited picture</a> ·{" "}
+          <a className="hover:text-ink" href={pipeline.file(v.id, "edit_mask")} target="_blank" rel="noreferrer">mask</a></span>}</div>}
+      {side && (
+        <div className="mt-2 rounded-lg border border-line p-2">
+          <div className="mb-1 text-mute">Region edit, {side} side: drag a box over the area to change.</div>
+          <div className="relative inline-block cursor-crosshair select-none touch-none" style={{ width: 320, maxWidth: "100%" }}
+            onPointerDown={(e) => { try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* no capture: moves still arrive */ }
+              const p = at(e); drag.current = p; setBox([p[0], p[1], p[0], p[1]]); }}
+            onPointerMove={(e) => { const s = drag.current; if (!s) return; const p = at(e); setBox([Math.min(s[0], p[0]), Math.min(s[1], p[1]), Math.max(s[0], p[0]), Math.max(s[1], p[1])]); }}
+            onPointerUp={(e) => { const s = drag.current; drag.current = null; if (!s) return; const p = at(e); setBox([Math.min(s[0], p[0]), Math.min(s[1], p[1]), Math.max(s[0], p[0]), Math.max(s[1], p[1])]); }}>
+            <img src={pipeline.file(v.id, `render_${side}`)} className="block w-full rounded border border-line bg-viewport" draggable={false} />
+            {box && <div className="pointer-events-none absolute border-2 border-gold bg-gold/15"
+              style={{ left: `${box[0] * 100}%`, top: `${box[1] * 100}%`, width: `${(box[2] - box[0]) * 100}%`, height: `${(box[3] - box[1]) * 100}%` }} />}
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <input className="field !w-72 !py-1 text-xs" placeholder="what to change, e.g. a red painted stripe" value={prompt} onChange={(e) => setPrompt(e.target.value)} />
+            <button className="btn btn-gold !py-1 text-xs" disabled={!edit?.available || !onEdit || busy || !box || (box[2] - box[0]) * (box[3] - box[1]) < 0.0004 || !prompt.trim()} onClick={send}>
+              {busy ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />} Edit region as a new version</button>
+          </div>
+          {edit && !edit.available && <div className="mt-1 text-warn">{edit.reason}</div>}
+          <div className="mt-1 text-faint">MiniMax H3 redraws the boxed area of this picture; only base-colour texels inside the box that this side can see are rewritten. Mesh, UVs, normal and PBR maps stay as they are; this version is kept.</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function VersionCard({ v, waiting, compare, onCompare, onAction, onPartsEdit, texEdit, onTextureEdit }: {
   v: PVersion; waiting: boolean; compare: boolean; onCompare?: () => void; onAction: (a: "approve" | "reject" | "restore") => void;
   onPartsEdit?: (vid: string, ops: Record<string, unknown>[]) => Promise<void>;
+  texEdit?: PProvider; onTextureEdit?: (vid: string, b: PTextureEdit) => Promise<void>;
 }) {
   const [show3d, setShow3d] = useState(false);
   const [meas, setMeas] = useState(false);
   const mesh = v.files.find((f) => f.role === "mesh");
-  const pic = v.files.find((f) => f.role === "picture") || v.files.find((f) => f.role === "uv_preview") || v.files.find((f) => f.role === "preview");
+  const pic = v.kind === "texture_set" ? undefined
+    : v.files.find((f) => f.role === "picture") || v.files.find((f) => f.role === "uv_preview") || v.files.find((f) => f.role === "preview");
   const views = v.files.filter((f) => f.role.startsWith("view_"));
   const glb = mesh && /\.(glb|gltf)$/i.test(mesh.name);
   const badge = v.stale ? ["stale", "bg-warn/15 text-warn"] : v.approved ? ["approved", "bg-ok/15 text-ok"]
@@ -159,6 +234,7 @@ function VersionCard({ v, waiting, compare, onCompare, onAction, onPartsEdit }: 
         {views.map((f) => <img key={f.role} src={pipeline.file(v.id, f.role)} className="h-28 w-28 shrink-0 rounded border border-line bg-viewport object-contain" title={f.role.slice(5)} />)}
         <div className="min-w-0 flex-1 text-[12px] text-mute">{v.summary || "No summary yet."}</div>
       </div>
+      {v.kind === "texture_set" && <TexturePanel v={v} edit={texEdit} onEdit={onTextureEdit ? (b) => onTextureEdit(v.id, b) : undefined} />}
       {v.kind === "parts" && onPartsEdit ? <PartsPanel v={v} onEdit={(ops) => onPartsEdit(v.id, ops)} /> : <>
       {mesh && (glb
         ? <button className="btn mt-2 !py-1 text-[11.5px]" onClick={() => setShow3d(!show3d)}><Layers size={12} /> {show3d ? "Hide 3D view" : "Inspect in 3D"}</button>
@@ -309,10 +385,11 @@ function Compare({ versions }: { versions: PVersion[] }) {
   );
 }
 
-function StageRow({ s, d, busy, onRun, onRetry, onVersion, onPartsEdit }: {
+function StageRow({ s, d, busy, onRun, onRetry, onVersion, onPartsEdit, onTextureEdit }: {
   s: PStage; d: PDetail; busy: boolean; onRun: (stage: string, b: { provider?: string; settings?: Record<string, unknown>; variants?: number }) => void;
   onRetry: (rid: string) => void; onVersion: (vid: string, a: "approve" | "reject" | "restore") => void;
   onPartsEdit: (vid: string, ops: Record<string, unknown>[]) => Promise<void>;
+  onTextureEdit: (vid: string, b: PTextureEdit) => Promise<void>;
 }) {
   const r = s.latest_run;
   const [open, setOpen] = useState((!!r && r.state !== "APPROVED") || (!r && s.ready));
@@ -325,6 +402,12 @@ function StageRow({ s, d, busy, onRun, onRetry, onVersion, onPartsEdit }: {
   const [faces, setFaces] = useState<number | "">(d.project.spec?.poly_budget || "");
   const [smooth, setSmooth] = useState(2);
   const [cmp, setCmp] = useState<string[]>([]);
+  const [tex, setTex] = useState<number | "">("");
+  const [colors, setColors] = useState("source");
+  const [normal, setNormal] = useState(true);
+  const [tprompt, setTprompt] = useState("");
+  const [tquality, setTquality] = useState("standard");
+  const texEdit = s.providers.find((x) => x.editor && x.stage === "texture");
   const p = provs.find((x) => x.key === prov) || provs[0];
   const active = !!r && ACTIVE.has(r.state);
   const waiting = r?.state === "WAITING_FOR_USER";
@@ -365,8 +448,25 @@ function StageRow({ s, d, busy, onRun, onRetry, onVersion, onPartsEdit }: {
             </div>
           )}
           {s.stage === "texture" && (
-            <button className="btn btn-gold mt-3 !px-5 !py-2 text-sm tracking-wide" disabled={!canRun} onClick={() => onRun("texture", { provider: prov })}
-              title={canRun ? "" : [...s.blocked_by].join("\n")}><Sparkles size={15} /> GENERATE TEXTURES</button>
+            <div className="mt-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <select className="field !w-auto !py-1 text-xs" value={tex} onChange={(e) => setTex(e.target.value ? +e.target.value : "")}>
+                  <option value="">Resolution: quality mode</option>{[1024, 2048, 4096].map((n) => <option key={n} value={n}>{n} px</option>)}</select>
+                {prov === "tripo_texture" ? <>
+                  <input className="field !w-64 !py-1 text-xs" placeholder="prompt (empty: follow the reference picture)" value={tprompt} onChange={(e) => setTprompt(e.target.value)} />
+                  <select className="field !w-auto !py-1 text-xs" value={tquality} onChange={(e) => setTquality(e.target.value)}>
+                    {["standard", "detailed", "extreme"].map((q) => <option key={q} value={q}>Tripo quality: {q}</option>)}</select>
+                </> : <>
+                  <select className="field !w-auto !py-1 text-xs" value={colors} onChange={(e) => setColors(e.target.value)}>
+                    <option value="source">Colours: the generated model's own</option><option value="picture">Colours: the approved reference picture, projected</option></select>
+                  <label className="flex items-center gap-1 text-mute"><input type="checkbox" checked={normal} onChange={(e) => setNormal(e.target.checked)} /> normal map from the HD surface</label>
+                </>}
+              </div>
+              <button className="btn btn-gold mt-2 !px-5 !py-2 text-sm tracking-wide" disabled={!canRun}
+                onClick={() => onRun("texture", { provider: prov, settings: { ...(tex ? { tex } : {}), ...(prov === "tripo_texture" ? { prompt: tprompt, quality: tquality } : { colors, normal }) } })}
+                title={canRun ? "" : [...s.blocked_by].join("\n")}><Sparkles size={15} /> {s.versions.length ? "REGENERATE TEXTURES" : "GENERATE TEXTURES"}</button>
+              <div className="mt-1 text-[11px] text-faint">Nothing is textured until you press this. Maps are baked onto the approved mesh's approved UVs; the mesh and UVs are checked to stay unchanged, and every run is a new version.{prov === "tripo_texture" ? " Tripo: the UV mesh is uploaded and the task uses Tripo credits." : ""}</div>
+            </div>
           )}
           {s.stage === "repair" && <RepairControls pid={d.project.id} refresh={d.events.length} busy={busy} canRun={!!p?.available && !active}
             onRun={(settings) => onRun("repair", { provider: prov, settings })} />}
@@ -416,6 +516,7 @@ function StageRow({ s, d, busy, onRun, onRetry, onVersion, onPartsEdit }: {
           <div className="mt-3 space-y-2">
             {[...s.versions].reverse().map((v) => (
               <VersionCard key={v.id} v={v} waiting={!!v.run_id && runIds.has(v.run_id)} compare={cmp.includes(v.id)} onPartsEdit={onPartsEdit}
+                texEdit={texEdit} onTextureEdit={v.stale ? undefined : onTextureEdit}
                 onCompare={isMesh && meshVersions.length > 1 ? () => setCmp((c) => (c.includes(v.id) ? c.filter((x) => x !== v.id) : [...c, v.id].slice(-3))) : undefined}
                 onAction={(a) => onVersion(v.id, a)} />
             ))}
@@ -570,6 +671,7 @@ export default function AssetPipeline({ onBack }: { onBack: () => void }) {
                       onRun={(stage, b) => act(() => pipeline.run(d.project.id, stage, b))}
                       onRetry={(rid) => act(() => pipeline.retry(rid))}
                       onPartsEdit={(vid, ops) => act(() => pipeline.partsEdit(vid, ops))}
+                      onTextureEdit={(vid, b) => act(() => pipeline.textureEdit(vid, b))}
                       onVersion={(vid, a) => act(() => (a === "approve" ? pipeline.approve(vid) : a === "restore" ? pipeline.approve(vid, "restored as the current version") : pipeline.reject(vid)))} />
                   ))}
                   <details className="card p-4 text-[12px]">

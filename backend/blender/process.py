@@ -1339,8 +1339,17 @@ def _small_pixels(img, res):
     return a.reshape(res, res, 4)
 
 
-def uv_texture_checks(o, base_img=None, normal_img=None, res=512):
-    """Before export: UV overlap, texture usage, area stretch, UVs outside 0-1, unbaked (empty) colour areas, invalid normal-map texels."""
+def _full_pixels(img):
+    w, h = img.size
+    a = np.empty(w * h * 4, dtype=np.float32); img.pixels.foreach_get(a)
+    return a.reshape(h, w, 4)
+
+
+def uv_texture_checks(o, base_img=None, normal_img=None, res=512, map_res=None):
+    """Before export: UV overlap, texture usage, area stretch, UVs outside 0-1, unbaked (empty) colour areas, invalid normal-map texels.
+    map_res: measure the maps at their own resolution over the UV coverage at that resolution. At 512 px a 4096 px map with many small
+    islands blends island edges with the empty background (measured 23 Nov 2026 on the fan: 3.8 % "invalid" normal texels at 512 px,
+    0.19 % at 4096 px over the exact coverage)."""
     m = o.data
     npoly = len(m.polygons)
     a3 = np.empty(npoly, dtype=np.float64); m.polygons.foreach_get("area", a3)
@@ -1355,15 +1364,26 @@ def uv_texture_checks(o, base_img=None, normal_img=None, res=512):
     used = cnt > 0
     rep = {"texture_used": round(float(used.mean()), 3), "uv_overlap": round(float((cnt > 1).sum() / max(used.sum(), 1)), 4),
            "stretched_area": round(stretched, 4), "uv_outside_0_1": round(outside, 4)}
+    mused = used
+    if map_res and map_res != res:
+        mused = _uv_coverage(uvs, A, B, Cc, map_res) > 0
+        rep["maps_measured_px"] = int(map_res)
+
+    def pix(img):
+        if map_res and tuple(img.size) == (map_res, map_res):
+            return _full_pixels(img)
+        return _small_pixels(img, map_res or res)
     if base_img is not None:
-        px = _small_pixels(base_img, res)[..., :3]
+        px = pix(base_img)[..., :3]
         lum = px @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
-        rep["unbaked_colour_area"] = round(float((lum[used] < 0.004).mean()) if used.any() else 0.0, 4)
+        rep["unbaked_colour_area"] = round(float((lum[mused] < 0.004).mean()) if mused.any() else 0.0, 4)
+        del px, lum
     if normal_img is not None:
-        n = _small_pixels(normal_img, res)[..., :3] * 2 - 1
+        n = pix(normal_img)[..., :3] * 2 - 1
         ln = np.linalg.norm(n, axis=2)
         bad = (np.abs(ln - 1) > 0.25) | (n[..., 2] < 0)
-        rep["invalid_normal_texels"] = round(float(bad[used].mean()) if used.any() else 0.0, 4)
+        rep["invalid_normal_texels"] = round(float(bad[mused].mean()) if mused.any() else 0.0, 4)
+        del n, ln, bad
     reasons = []
     if rep["uv_overlap"] > 0.02:
         reasons.append(f"{rep['uv_overlap']:.1%} of the used texture area is shared by overlapping UVs (texture would repeat on two places)")
@@ -4919,6 +4939,357 @@ def run_combine_parts(spec_path, out_dir):
     rep["warnings"] = warnings
     emit(rep)
 
+# ------------------------------------------------------------------ pipeline texture stage (Batch 7, 23 Nov 2026)
+SIDE_VIEWS = {"front": (0.0, -1.0), "right": (1.0, 0.0), "back": (0.0, 1.0), "left": (-1.0, 0.0)}
+
+
+def _side_camera(objs, view, res=768, ortho=True):
+    """A camera looking at the objects from one side (front = from -Y, Blender's front for glTF models), framing their bounds."""
+    sc = bpy.context.scene
+    mn, mx = bbox(objs)
+    c = (mn + mx) / 2
+    r = (mx - mn).length
+    dx, dy = SIDE_VIEWS[view]
+    cam = _link(bpy.data.objects.new(f"cam_{view}", bpy.data.cameras.new(f"cam_{view}")))
+    cam.location = c + Vector((dx * r * 2.0, dy * r * 2.0, 0.0))
+    cam.rotation_euler = (c - cam.location).to_track_quat("-Z", "Y").to_euler()
+    if ortho:
+        cam.data.type = "ORTHO"
+        cam.data.ortho_scale = r * 1.05
+    cam.data.clip_end = r * 10
+    sc.camera = cam
+    sc.render.resolution_x = sc.render.resolution_y = int(res)
+    return cam
+
+
+def _render_side(objs, view, path, res=768):
+    """Textured picture of one side (flat-lit base colour, workbench), and the camera used (for projecting an edit back)."""
+    sc = bpy.context.scene
+    sc.render.engine = "BLENDER_WORKBENCH"
+    sh = sc.display.shading
+    sh.light = "FLAT"; sh.color_type = "TEXTURE"; sh.show_object_outline = False; sh.show_cavity = False
+    sh.background_type = "VIEWPORT"; sh.background_color = (0.25, 0.25, 0.25)
+    sc.render.film_transparent = False
+    try:
+        sc.view_settings.view_transform = "Standard"
+    except TypeError:
+        pass
+    sc.render.image_settings.color_mode = "RGB"
+    # Workbench "texture" colour draws each material's ACTIVE image node: make it the one feeding Base Color (after a bake the normal
+    # or ORM node is often the active one, and the picture would show that map instead of the colour; seen 23 Nov 2026)
+    for o in objs:
+        for slot in o.material_slots:
+            mt = slot.material
+            if not mt or not mt.use_nodes:
+                continue
+            bsdf = next((n for n in mt.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+            link = next((l for l in mt.node_tree.links if bsdf and l.to_node == bsdf and l.to_socket.name == "Base Color"), None)
+            src_node = link.from_node if link else None
+            while src_node is not None and src_node.type != "TEX_IMAGE" and src_node.inputs:      # through a mix / colour node
+                up = next((l.from_node for l in mt.node_tree.links if l.to_node == src_node), None)
+                src_node = up
+            if src_node is not None and src_node.type == "TEX_IMAGE":
+                mt.node_tree.nodes.active = src_node
+    cam = _side_camera(objs, view, res)
+    sc.render.filepath = path
+    bpy.ops.render.render(write_still=True)
+    return cam
+
+
+def _texel_positions(o, res):
+    """For every texel of a res x res map covered by the object's UVs: its 3D position and face (world space). Returns (iy, ix, pos, face)."""
+    uvs, A, B, Cc, P = _uv_tris(o)
+    m = o.data
+    m.calc_loop_triangles()
+    nt = len(m.loop_triangles)
+    vt = np.empty(nt * 3, dtype=np.int64); m.loop_triangles.foreach_get("vertices", vt); vt = vt.reshape(-1, 3)
+    co = np.empty(len(m.vertices) * 3); m.vertices.foreach_get("co", co); co = co.reshape(-1, 3)
+    mw = np.array(o.matrix_world)
+    co = (mw[:3, :3] @ co.T).T + mw[:3, 3]
+    ys, xs, pos, fc = [], [], [], []
+    for t in range(len(A)):
+        ta, tb, tc = uvs[A[t]] * res - 0.5, uvs[B[t]] * res - 0.5, uvs[Cc[t]] * res - 0.5
+        lo = np.floor(np.minimum(np.minimum(ta, tb), tc)).astype(int); hi = np.ceil(np.maximum(np.maximum(ta, tb), tc)).astype(int)
+        lo = np.maximum(lo, 0); hi = np.minimum(hi, res - 1)
+        if (hi < lo).any():
+            continue
+        gx, gy = np.meshgrid(np.arange(lo[0], hi[0] + 1), np.arange(lo[1], hi[1] + 1))
+        p = np.stack([gx.ravel(), gy.ravel()], 1).astype(np.float64)
+        v0, v1, v2 = tb - ta, tc - ta, p - ta
+        den = v0[0] * v1[1] - v1[0] * v0[1]
+        if abs(den) < 1e-12:
+            continue
+        w1 = (v2[:, 0] * v1[1] - v1[0] * v2[:, 1]) / den
+        w2 = (v0[0] * v2[:, 1] - v2[:, 0] * v0[1]) / den
+        w0 = 1 - w1 - w2
+        ok = (w0 >= 0) & (w1 >= 0) & (w2 >= 0)
+        if not ok.any():
+            continue
+        tri = vt[t]
+        pts = w0[ok, None] * co[tri[0]] + w1[ok, None] * co[tri[1]] + w2[ok, None] * co[tri[2]]
+        ys.append(p[ok, 1].astype(int)); xs.append(p[ok, 0].astype(int)); pos.append(pts); fc.append(np.full(int(ok.sum()), P[t]))
+    if not ys:
+        return np.zeros(0, int), np.zeros(0, int), np.zeros((0, 3)), np.zeros(0, int)
+    return np.concatenate(ys), np.concatenate(xs), np.concatenate(pos), np.concatenate(fc)
+
+
+def _seam_mismatch(o, img, res=512):
+    """Colour difference across UV seams: for every 3D edge whose two faces sit in different UV places, the colour on each side at the
+    edge's middle (mean absolute RGB difference, 0-1). Low = seams invisible."""
+    px = _small_pixels(img, res)[..., :3]
+    bm = bmesh.new(); bm.from_mesh(o.data)
+    # a mesh read from GLB is split along its UV seams: weld positions (UVs stay on the corners) so a seam is an edge with two faces
+    vco = np.array([v.co[:] for v in bm.verts]) if bm.verts else np.zeros((1, 3))
+    bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=max(float(np.linalg.norm(np.ptp(vco, axis=0))) * 1e-7, 1e-9))
+    uvl = bm.loops.layers.uv.active
+    diffs = []
+    if uvl is None:
+        bm.free()
+        return None
+    for e in bm.edges:
+        lf = e.link_loops
+        if len(lf) != 2:
+            continue
+        l1, l2 = lf
+        a1, b1 = l1[uvl].uv, l1.link_loop_next[uvl].uv
+        a2, b2 = l2[uvl].uv, l2.link_loop_next[uvl].uv
+        if (a1 - b2).length < 1e-6 and (b1 - a2).length < 1e-6:
+            continue
+        m1, m2 = (a1 + b1) / 2, (a2 + b2) / 2
+        c1 = px[min(res - 1, max(0, int(m1.y * res))), min(res - 1, max(0, int(m1.x * res)))]
+        c2 = px[min(res - 1, max(0, int(m2.y * res))), min(res - 1, max(0, int(m2.x * res)))]
+        diffs.append(float(np.abs(c1 - c2).mean()))
+    bm.free()
+    if not diffs:
+        return {"seam_edges": 0}
+    d = np.array(diffs)
+    return {"seam_edges": len(d), "mean_difference": round(float(d.mean()), 4), "p95_difference": round(float(np.quantile(d, 0.95)), 4)}
+
+
+def run_texture_bake(src, target, out_dir, cfg_path):
+    """The pipeline's texture stage, mesh-first: bake the source's colour, surface detail (normal) and PBR channels onto the approved
+    mesh's own UVs. The target's geometry and UVs are never changed: the bake runs on a joined copy, and the finished material is put on
+    the untouched parts, then checked (positions and UVs compared). cfg: {"tex", "normal", "colors": source | picture, "picture"}."""
+    import time
+    t0 = time.time()
+    cfg = json.load(open(cfg_path, encoding="utf-8"))
+    tex = int(cfg.get("tex") or 2048)
+    os.makedirs(os.path.join(out_dir, "textures"), exist_ok=True)
+    reset()
+    import_glb(src)
+    hp = _one_object()
+    hp.name = "texture_source"
+    before_objs = set(bpy.data.objects)
+    import_glb(target)
+    parts = [o for o in bpy.data.objects if o not in before_objs and o.type == "MESH"]
+    if not parts:
+        raise RuntimeError("the target holds no mesh")
+    if any(not o.data.uv_layers for o in parts):
+        raise RuntimeError("the target has a part without UVs: run the UV stage first")
+    keep = {o.name: (np.array([v.co[:] for v in o.data.vertices]),
+                     np.array([d.uv[:] for d in o.data.uv_layers.active.data])) for o in parts}
+    rep = {"mode": "texture_bake", "texture_size": tex, "parts": len(parts)}
+    # the source in the target's frame: a target made before the Retopo placement fix (23 Nov 2026) sits on the origin
+    smn, smx = bbox([hp]); tmn, tmx = bbox(parts)
+    ssz, tsz = (smx - smn), (tmx - tmn)
+    off = ((tmn + tmx) / 2 - (smn + smx) / 2)
+    if off.length > 0.01 * tsz.length and max(abs(a - b) for a, b in zip(ssz, tsz)) < 0.05 * tsz.length:
+        hp.location += Vector((off.x, off.y, off.z if abs(off.z) > 1e-9 else 0.0))
+        bpy.context.view_layer.update()
+        rep["aligned_source_by_bounds_m"] = [round(off.x, 4), round(off.y, 4), round(off.z, 4)]
+        warnings.append(f"the source was {off.length * 1000:.0f} mm away from the target; aligned by their bounds")
+    if cfg.get("colors") == "picture" and cfg.get("picture") and os.path.isfile(cfg["picture"]):
+        try:
+            rep["picture_projection"] = project_reference(hp, cfg["picture"], "on")
+        except Exception as e:  # noqa
+            rep["picture_projection"] = {"skipped": str(e)}
+    # bake onto a joined copy (one shared UV layout, one pass, so the bake margin never paints over another part's islands)
+    copies = []
+    for o in parts:
+        c = o.copy(); c.data = o.data.copy(); _link(c); copies.append(c)
+    _select_only(copies, copies[0])
+    if len(copies) > 1:
+        bpy.ops.object.join()
+    tgt = bpy.context.view_layer.objects.active
+    tgt.name = "bake_target"
+    tgt.data.materials.clear()
+    mn, mx = bbox([tgt])
+    size = (mx - mn).length
+    device = _gpu_bake_device()
+    sc = bpy.context.scene
+    sc.cycles.samples = 4
+    bk = sc.render.bake
+    bk.use_selected_to_active = True
+    bk.cage_extrusion = size * 0.015
+    bk.max_ray_distance = size * 0.05
+    bk.margin = 16
+    mat = bpy.data.materials.new("pipeline_texture"); mat.use_nodes = True
+    tgt.data.materials.append(mat)
+    nt = mat.node_tree
+    bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
+    base_img = bpy.data.images.new("base_color", tex, tex, alpha=False)
+    base = nt.nodes.new("ShaderNodeTexImage"); base.image = base_img
+    _select_only([hp, tgt], tgt)
+    nt.nodes.active = base
+    tb = time.time()
+    bake_base_colour(hp, bk.cage_extrusion, 16)
+    textures = []
+    bp = os.path.join(out_dir, "textures", "base_color.png")
+    base_img.filepath_raw = bp; base_img.file_format = "PNG"; base_img.save()
+    nt.links.new(base.outputs["Color"], bsdf.inputs["Base Color"])
+    textures.append({"file": "textures/base_color.png", "role": "base_color", "size": [tex, tex]})
+    nimg = None
+    if cfg.get("normal", True):
+        nimg = bpy.data.images.new("normal", tex, tex, alpha=False)
+        nimg.colorspace_settings.name = "Non-Color"
+        nn = nt.nodes.new("ShaderNodeTexImage"); nn.image = nimg
+        nt.nodes.active = nn
+        bpy.ops.object.bake(type="NORMAL", normal_space="TANGENT", use_selected_to_active=True, cage_extrusion=bk.cage_extrusion, margin=16)
+        npx = np.empty(tex * tex * 4, dtype=np.float32); nimg.pixels.foreach_get(npx); npx = npx.reshape(-1, 4)
+        nv = npx[:, :3] * 2.0 - 1.0
+        back = nv[:, 2] < 0.0
+        if back.any():
+            nv[back] = -nv[back]; npx[:, :3] = nv * 0.5 + 0.5; nimg.pixels.foreach_set(npx.ravel())
+        rep["normal_map_turned_around"] = round(float(back.mean()), 4)
+        npath = os.path.join(out_dir, "textures", "normal.png")
+        nimg.filepath_raw = npath; nimg.file_format = "PNG"; nimg.save()
+        nm = nt.nodes.new("ShaderNodeNormalMap")
+        nt.links.new(nn.outputs["Color"], nm.inputs["Color"]); nt.links.new(nm.outputs["Normal"], bsdf.inputs["Normal"])
+        textures.append({"file": "textures/normal.png", "role": "normal", "size": [tex, tex]})
+    pbr = bake_pbr_channels(hp, nt, tex, out_dir, bk.cage_extrusion)
+    rep["pbr"] = {ch: ("map" if "image" in v else v.get("constant")) for ch, v in pbr.items()}
+    for e in wire_pbr(nt, bsdf, pbr, tex, out_dir, {}):
+        textures.append({"file": e["file"], "role": "+".join(e.get("roles") or []) or "orm", "size": e.get("size")})
+    rep["bake"] = {"device": device, "seconds": round(time.time() - tb, 1)}
+    # checks on the baked maps (on the joined copy: same UVs as the parts)
+    try:
+        rep["map_checks"] = uv_texture_checks(tgt, base_img, nimg, map_res=tex)
+    except Exception as e:  # noqa
+        rep["map_checks"] = {"verdict": "skipped", "reasons": [str(e)]}
+    try:
+        rep["seams"] = _seam_mismatch(tgt, base_img)
+    except Exception as e:  # noqa
+        rep["seams"] = {"skipped": str(e)}
+    bpy.data.objects.remove(tgt, do_unlink=True)
+    bpy.data.objects.remove(hp, do_unlink=True)
+    # the finished material on the untouched parts
+    for o in parts:
+        o.data.materials.clear()
+        o.data.materials.append(mat)
+    unchanged = all(np.array_equal(keep[o.name][0], np.array([v.co[:] for v in o.data.vertices])) and
+                    np.array_equal(keep[o.name][1], np.array([d.uv[:] for d in o.data.uv_layers.active.data])) for o in parts)
+    rep["geometry_and_uvs_unchanged"] = bool(unchanged)
+    renders = {}
+    for view in SIDE_VIEWS:
+        try:
+            cam = _render_side(parts, view, os.path.join(out_dir, f"render_{view}.png"))
+            bpy.data.objects.remove(cam, do_unlink=True)
+            renders[view] = f"render_{view}.png"
+        except Exception as e:  # noqa
+            warnings.append(f"render {view} failed: {e}")
+    rep["renders"] = renders
+    roots = [x for x in bpy.data.objects if x.type != "MESH" and any(c in parts for c in x.children_recursive)]
+    _select_only(parts + roots, parts[0])
+    bpy.ops.export_scene.gltf(filepath=os.path.join(out_dir, "textured.glb"), export_format="GLB", use_selection=True)
+    rep.update({"textures": textures, "warnings": warnings, "seconds": round(time.time() - t0, 1)})
+    emit(rep)
+
+
+def run_render_side(src, out_png, view, res):
+    """One textured side picture of a model (for a region edit), with the camera written next to it as JSON."""
+    reset()
+    import_glb(src)
+    objs = meshes()
+    cam = _render_side(objs, view, out_png, int(res))
+    info = {"view": view, "location": list(cam.location), "rotation": list(cam.rotation_euler), "ortho_scale": cam.data.ortho_scale,
+            "res": int(res)}
+    json.dump(info, open(out_png + ".json", "w", encoding="utf-8"))
+    emit({"png": out_png, "camera": info})
+
+
+def run_project_edit(textured, edited_png, mask_png, out_dir, cfg_path):
+    """Put an edited side picture back onto the base-colour map, only where the mask is set and the surface is visible from that side
+    (the camera of run_render_side, recreated from the same bounds). Every other texel, map, the geometry and the UVs stay as they were."""
+    cfg = json.load(open(cfg_path, encoding="utf-8"))
+    view, res = cfg["view"], int(cfg.get("res") or 768)
+    os.makedirs(os.path.join(out_dir, "textures"), exist_ok=True)
+    reset()
+    import_glb(textured)
+    parts = meshes()
+    cam = _side_camera(parts, view, res)
+    bpy.context.view_layer.update()
+    from bpy_extras.object_utils import world_to_camera_view
+    from mathutils.bvhtree import BVHTree
+    dg = bpy.context.evaluated_depsgraph_get()
+    mat = parts[0].material_slots[0].material if parts[0].material_slots else None
+    node = next((n for n in mat.node_tree.nodes if n.type == "TEX_IMAGE" and n.image and n.image.name.lower().startswith("base")), None) if mat else None
+    if node is None:
+        node = next((n for n in mat.node_tree.nodes if n.type == "TEX_IMAGE" and n.image), None) if mat else None
+    if node is None:
+        raise RuntimeError("the textured model has no base-colour map")
+    img = node.image
+    W, H = img.size
+    tex = np.empty(W * H * 4, dtype=np.float32); img.pixels.foreach_get(tex); tex = tex.reshape(H, W, 4)
+    ed = bpy.data.images.load(edited_png); ew, eh = ed.size
+    epx = np.empty(ew * eh * 4, dtype=np.float32); ed.pixels.foreach_get(epx); epx = epx.reshape(eh, ew, 4)
+    mk = bpy.data.images.load(mask_png); mw_, mh_ = mk.size
+    mpx = np.empty(mw_ * mh_ * 4, dtype=np.float32); mk.pixels.foreach_get(mpx); mpx = mpx.reshape(mh_, mw_, 4)[..., 0]
+    tree_objs = []
+    verts, polys = [], []
+    for o in parts:
+        base_i = len(verts)
+        verts += [o.matrix_world @ v.co for v in o.data.vertices]
+        polys += [[base_i + i for i in p.vertices] for p in o.data.polygons]
+    tree = BVHTree.FromPolygons(verts, polys)
+    changed = 0
+    sc = bpy.context.scene
+    camloc = cam.location.copy()
+    fwd = (cam.rotation_euler.to_matrix() @ Vector((0.0, 0.0, -1.0))).normalized()
+    used_y, used_x = [], []
+    for o in parts:
+        iy, ix, pos, fc = _texel_positions(o, W)
+        if not len(iy):
+            continue
+        used_y.append(np.asarray(iy)); used_x.append(np.asarray(ix))
+        for k in range(len(iy)):
+            p = Vector(pos[k])
+            c = world_to_camera_view(sc, cam, p)
+            if not (0 <= c.x < 1 and 0 <= c.y < 1):
+                continue
+            mx_, my_ = int(c.x * mw_), int(c.y * mh_)
+            wgt = float(mpx[min(my_, mh_ - 1), min(mx_, mw_ - 1)])
+            if wgt < 0.02:
+                continue
+            # visible from this side: the ray from in front of the point toward it (orthographic: along the view direction) hits it first
+            start = p - fwd * ((p - camloc).dot(fwd))
+            hit = tree.ray_cast(start, fwd, (p - start).length * 1.01 + 1e-4)
+            if hit[0] is None or (hit[0] - p).length > 1e-3 * max(1e-6, (cam.data.ortho_scale or 1.0)) * 5:
+                continue
+            ex, ey = int(c.x * ew), int(c.y * eh)
+            col = epx[min(ey, eh - 1), min(ex, ew - 1), :3]
+            tex[iy[k], ix[k], :3] = tex[iy[k], ix[k], :3] * (1 - wgt) + col * wgt
+            changed += 1
+    img.pixels.foreach_set(tex.ravel())
+    unbaked = None
+    if used_y:                    # the edited map measured again the way the bake's map check does (used texels left black)
+        uy, ux = np.concatenate(used_y), np.concatenate(used_x)
+        lum = tex[uy, ux, :3] @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+        unbaked = round(float((lum < 0.004).mean()), 4)
+    path = os.path.join(out_dir, "textures", "base_color.png")
+    img.filepath_raw = path; img.file_format = "PNG"; img.save()
+    # an image imported from a GLB is packed, and the exporter writes the packed bytes, not the edited pixels: put the saved map in
+    new = bpy.data.images.load(path)
+    new.name = img.name + "_edited"
+    for mt in bpy.data.materials:
+        if mt.use_nodes:
+            for n in mt.node_tree.nodes:
+                if n.type == "TEX_IMAGE" and n.image == img:
+                    n.image = new
+    _select_only(parts + [x for x in bpy.data.objects if x.type != "MESH"], parts[0])
+    bpy.ops.export_scene.gltf(filepath=os.path.join(out_dir, "textured.glb"), export_format="GLB", use_selection=True)
+    emit({"mode": "project_edit", "view": view, "texels_changed": changed, "texture_size": [W, H], "unbaked_colour_area": unbaked,
+          "warnings": warnings})
+
 try:
     if mode == "process":
         run_process(argv[1], argv[2])
@@ -4949,6 +5320,12 @@ try:
         run_uv(argv[1], argv[2], argv[3])
     elif mode == "combine_parts":
         run_combine_parts(argv[1], argv[2])
+    elif mode == "texture_bake":
+        run_texture_bake(argv[1], argv[2], argv[3], argv[4])
+    elif mode == "render_side":
+        run_render_side(argv[1], argv[2], argv[3], argv[4] if len(argv) > 4 else 768)
+    elif mode == "project_edit":
+        run_project_edit(argv[1], argv[2], argv[3], argv[4], argv[5])
     elif mode == "segment":
         run_segment(argv[1], argv[2], argv[3])
     elif mode == "parts_edit":

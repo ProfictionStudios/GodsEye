@@ -259,7 +259,37 @@ def uv_checks(uv: dict) -> list[dict]:
             chk("islands", uv.get("islands"), "reported", True, gate=False)]
 
 
-CAP_HEAVY = 0.25       # a part whose flat caps are more than this share of its surface was a patch of another part's skin
+def texture_checks(t: dict) -> list[dict]:
+    """A texture set baked onto approved geometry and UVs: the mesh and UVs untouched (Test E), the maps there, nothing left unbaked,
+    normal map valid, and the seams' colour jump reported. The look itself is judged by the user from the four renders."""
+    mc = t.get("map_checks") or {}
+    roles = {x.get("role") for x in t.get("textures") or []}
+    se = t.get("seams") or {}
+    unb, inv = mc.get("unbaked_colour_area"), mc.get("invalid_normal_texels")
+    out = [chk("geometry and UVs unchanged by texturing", bool(t.get("geometry_and_uvs_unchanged")), "unchanged",
+               bool(t.get("geometry_and_uvs_unchanged"))),
+           chk("base colour map", "base_color" in roles, "present", "base_color" in roles),
+           # not measured is not a pass: a skipped map check fails the gate instead of hiding an empty map
+           chk("colour left unbaked (bake rays missed the source)", "not measured" if unb is None else unb, "<= 0.02",
+               unb is not None and unb <= 0.02, note="share of the used texels left black; a surface painted pure black counts too")]
+    if "normal" in roles:
+        out.append(chk("invalid normal-map texels", "not measured" if inv is None else inv, "<= 0.02", inv is not None and inv <= 0.02))
+    else:
+        out.append(chk("normal map", "not made (switched off)", "reported", True, gate=False))
+    out += [chk("PBR channels", t.get("pbr"), "reported", True, gate=False,
+                note="'map' = baked from the source; a number = the source had one value everywhere"),
+            chk("colour jump across UV seams (mean / p95, 0-1)",
+                [se.get("mean_difference"), se.get("p95_difference")] if "mean_difference" in se else "not measured", "mean <= 0.05",
+                (se.get("mean_difference") or 0) <= 0.05, gate=False,
+                note=se.get("skipped") or f"{se.get('seam_edges', 0)} seam edges sampled"),
+            chk("texture size (px)", t.get("texture_size"), "reported", True, gate=False)]
+    if t.get("aligned_source_by_bounds_m"):
+        out.append(chk("source aligned to the mesh by bounds (m)", t["aligned_source_by_bounds_m"], "reported", True, gate=False,
+                       note="the approved mesh sat away from its source; the source was moved, the mesh was not"))
+    return out
+
+
+CAP_HEAVY = 0.25      # a part whose flat caps are more than this share of its surface was a patch of another part's skin
 
 
 def parts_checks(seg: dict) -> list[dict]:

@@ -732,6 +732,247 @@ class LocalUV(JobProvider):
         return [Output("uv", files, model="Smart UV Project", settings={"uv": meas}, parent_id=v["id"], summary=summary)]
 
 
+# ------------------------------------------------------------------ textures (Batch 7): made only when asked, never changing mesh or UVs
+def _texture_files(d: Path) -> list[dict]:
+    files = [{"src": str(d / "textured.glb"), "role": "mesh", "name": "textured.glb"}]
+    for p in sorted((d / "textures").glob("*.png")):
+        files.append({"src": str(p), "role": f"map:{p.stem}", "name": p.name})
+    for view in ("front", "right", "back", "left"):
+        if (d / f"render_{view}.png").is_file():
+            files.append({"src": str(d / f"render_{view}.png"), "role": f"render_{view}", "name": f"render_{view}.png"})
+    if (d / "render_front.png").is_file():
+        files.append({"src": str(d / "render_front.png"), "role": "preview", "name": "preview.png"})
+    return files
+
+
+def _texture_source(ctx: RunContext, uv: dict) -> dict:
+    """Where the colours come from: settings.source_version, else the nearest generator mesh (hd_mesh / prod_mesh) the UVs descend from
+    (its own texture and full detail; a repaired or retopologized mesh has neither)."""
+    if ctx.settings.get("source_version"):
+        v = store.version(ctx.settings["source_version"])
+        if not v or v["project_id"] != ctx.project["id"] or v["group"] != "geometry":
+            raise ValueError("source_version must be a mesh version of this project")
+        return v
+    for v in store.lineage(uv["id"]):
+        if v["kind"] in ("hd_mesh", "prod_mesh"):
+            return v
+    raise ValueError("no generated mesh with colours in this mesh's history: give source_version")
+
+
+class LocalTextureBake(JobProvider):
+    """GENERATE TEXTURES, local: bake the generator's colour, surface detail (normal map) and roughness / metallic / occlusion from the
+    source mesh onto the approved mesh's approved UVs (colors = source), or the approved reference picture projected first (colors =
+    picture). The approved geometry and UVs are never changed (checked). settings: tex (default: quality mode), normal, colors,
+    source_version."""
+    key, stage, title = "blender_texture_bake", "texture", "3D Engine bake from the source (local)"
+
+    def available(self) -> dict:
+        from ..services import find_blender
+        return {"ok": bool(find_blender()), "reason": "" if find_blender() else "3D Engine (Blender) is not installed"}
+
+    async def work(self, ctx: RunContext, job: dict) -> list[Output]:
+        import asyncio
+        import json as _json
+
+        from .. import blender, config as C, jobs, quality_modes
+        geo = next(v for v in ctx.inputs if v["group"] == "geometry")
+        uv = next(v for v in ctx.inputs if v["group"] == "uv")
+        if geo["id"] not in (uv.get("inputs") or []):
+            raise ValueError(f"uv v{uv['number']} was not made for {geo['kind']} v{geo['number']}")
+        src = _texture_source(ctx, uv)
+        tex = int(ctx.settings.get("tex") or quality_modes.get("tex") or 2048)
+        colors = ctx.settings.get("colors") or "source"
+        cfg = {"tex": tex, "normal": bool(ctx.settings.get("normal", True)), "colors": colors}
+        if colors == "picture":
+            ref = store.current(ctx.project["id"], "reference")
+            pic = store.file_path(ref, "picture") if ref else None
+            if not pic:
+                raise ValueError("colors = picture needs an approved reference picture")
+            cfg["picture"] = str(pic)
+        d = C.CACHE_DIR / "pipeline" / job["id"]
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "cfg.json").write_text(_json.dumps(cfg), encoding="utf-8")
+        await jobs.emit(job, progress=0.1, message=f"Baking {tex}px maps from {src['kind']} v{src['number']} onto uv v{uv['number']}")
+        r = await asyncio.to_thread(blender._run, ["texture_bake", str(store.file_path(src, "mesh")), str(store.file_path(uv, "mesh")), str(d / "t"),
+                                                   str(d / "cfg.json")], 2400)
+        mc = r.get("map_checks") or {}
+        summary = (f"Baked {', '.join(x['role'] for x in r.get('textures') or [])} at {tex}px from {src['kind']} v{src['number']} "
+                   f"({'the reference picture projected' if colors == 'picture' else 'its own colours'}) onto uv v{uv['number']} of "
+                   f"{geo['kind']} v{geo['number']}; unbaked colour {mc.get('unbaked_colour_area', 0):.1%}; geometry and UVs "
+                   + ("unchanged" if r.get("geometry_and_uvs_unchanged") else "CHANGED") + "."
+                   + (" " + "; ".join(r.get("warnings") or []) if r.get("warnings") else ""))
+        return [Output("texture_set", _texture_files(d / "t"), model=f"3D Engine bake ({(r.get('bake') or {}).get('device')})",
+                       settings={"texture": r, "geometry": geo["id"], "uv": uv["id"], "source": src["id"], "colors": colors, "tex": tex},
+                       summary=summary)]
+
+
+class LocalTextureEdit(JobProvider):
+    """Region edit of a texture version (a Magic-Brush-style edit): render one side, MiniMax H3 edits the boxed area of that picture (a
+    crop around the box with some context, so the model sees it large), and the edited pixels are written back into the base-colour map
+    only inside the box (feathered) and only where the surface is visible from that side. Geometry, UVs and the other maps are not
+    touched (checked); the result is a new texture version whose parent is the edited one.
+    settings: view (front | right | back | left), box [x0, y0, x1, y1] in 0..1 of the side picture (top-left origin), prompt, feather (px)."""
+    key, stage, title, editor = "texture_region_edit", "texture", "Region edit (MiniMax H3 on a side picture, projected back)", True
+    RES = 1024
+
+    def available(self) -> dict:
+        from .. import comfy
+        from ..services import find_blender
+        miss = comfy.missing("edit_h3")
+        reason = "MiniMax H3 edit is not installed" if miss else "" if find_blender() else "3D Engine (Blender) is not installed"
+        return {"ok": not reason, "reason": reason}
+
+    @staticmethod
+    def check_settings(st: dict) -> tuple[str, list[float], str]:
+        view = st.get("view") or "front"
+        box = [float(t) for t in (st.get("box") or [])]
+        prompt = (st.get("prompt") or "").strip()
+        if view not in ("front", "right", "back", "left"):
+            raise ValueError("view must be front, right, back or left")
+        if len(box) != 4 or not (0 <= box[0] < box[2] <= 1 and 0 <= box[1] < box[3] <= 1) or (box[2] - box[0]) * (box[3] - box[1]) < 1e-4:
+            raise ValueError("box must be [x0, y0, x1, y1] inside 0..1 with x0 < x1 and y0 < y1")
+        if not prompt:
+            raise ValueError("say what to change in the box (the prompt is empty)")
+        return view, box, prompt
+
+    async def work(self, ctx: RunContext, job: dict) -> list[Output]:
+        import asyncio
+        import json as _json
+        import random
+        import shutil
+
+        from PIL import Image, ImageDraw, ImageFilter
+
+        from .. import blender, comfy, config as C, jobs
+        v = next((x for x in ctx.inputs if x["kind"] == "texture_set"), None)
+        if not v:
+            raise ValueError("a region edit needs a texture version")
+        view, box, prompt = self.check_settings(ctx.settings)
+        res = self.RES
+        d = C.CACHE_DIR / "pipeline" / job["id"]
+        d.mkdir(parents=True, exist_ok=True)
+        mesh = str(store.file_path(v, "mesh"))
+        await jobs.emit(job, progress=0.05, message=f"Rendering the {view} side")
+        await asyncio.to_thread(blender._run, ["render_side", mesh, str(d / "side.png"), view, str(res)], 600)
+        side = Image.open(d / "side.png").convert("RGB")
+        bx = [box[0] * res, box[1] * res, box[2] * res, box[3] * res]
+        mx, my = max(48.0, 0.25 * (bx[2] - bx[0])), max(48.0, 0.25 * (bx[3] - bx[1]))
+        crop = (max(0, int(bx[0] - mx)), max(0, int(bx[1] - my)), min(res, int(bx[2] + mx + 1)), min(res, int(bx[3] + my + 1)))
+        cw, ch = crop[2] - crop[0], crop[3] - crop[1]
+        k = 1024 / max(cw, ch)
+        side.crop(crop).resize((max(64, round(cw * k)), max(64, round(ch * k))), Image.LANCZOS).save(d / "crop.png")
+        mask = Image.new("L", (res, res), 0)
+        ImageDraw.Draw(mask).rectangle(bx, fill=255)
+        feather = int(ctx.settings.get("feather") if ctx.settings.get("feather") is not None else 8)
+        if feather:
+            mask = mask.filter(ImageFilter.GaussianBlur(feather))
+        mask.save(d / "mask.png")
+        await jobs.ensure_comfy(job)
+        await jobs.gpu_prepare("h3_image")
+        full = (f"{prompt}. Change only the surface colours and markings of the object in the middle of the picture; keep its shape, "
+                "outline, position, size, the camera, the lighting and the background exactly as they are.")
+        seed = int(ctx.settings.get("seed") or random.randint(0, 2**31 - 1))
+
+        async def prog(frac, msg):
+            await jobs.emit(job, progress=None if frac is None else 0.15 + 0.5 * frac, message=f"MiniMax H3 edit: {msg}")
+        await jobs.emit(job, progress=0.15, message=f"MiniMax H3 is editing the boxed area of the {view} side: {prompt[:80]}")
+        r = await comfy.run_workflow("edit_h3", {"prompt": full, "enhance": False, "mp": 1.0}, seed, comfy.stage_input(str(d / "crop.png")),
+                                     f"texedit_{job['id']}", prog, cancelled=lambda: job.get("cancel"))
+        got = next(f["path"] for f in r["files"] if f["path"].lower().endswith((".png", ".jpg", ".jpeg", ".webp")))
+        edited = side.copy()
+        with Image.open(got) as im:
+            edited.paste(im.convert("RGB").resize((cw, ch), Image.LANCZOS), crop[:2])
+        edited.save(d / "edited.png")
+        await jobs.emit(job, progress=0.7, message="Writing the edit back into the base-colour map (inside the box, visible texels only)")
+        (d / "cfg.json").write_text(_json.dumps({"view": view, "res": res}), encoding="utf-8")
+        pr = await asyncio.to_thread(blender._run, ["project_edit", mesh, str(d / "edited.png"), str(d / "mask.png"), str(d / "o"),
+                                                    str(d / "cfg.json")], 1800)
+        if not pr.get("texels_changed"):
+            raise RuntimeError(f"no surface of the model is visible inside that box from the {view} side, so nothing was changed")
+        (d / "o" / "textures").mkdir(parents=True, exist_ok=True)
+        for f in v["files"]:                                 # the other maps are the parent's, unchanged
+            if f["role"].startswith("map:") and f["role"] != "map:base_color":
+                shutil.copyfile(store.file_path(v, f["role"]), d / "o" / "textures" / f["name"])
+        for k2, sv in enumerate(("front", "right", "back", "left")):
+            await jobs.emit(job, progress=0.8 + 0.04 * k2, message=f"Rendering the edited model: {sv}")
+            await asyncio.to_thread(blender._run, ["render_side", str(d / "o" / "textured.glb"), str(d / "o" / f"render_{sv}.png"), sv, "768"], 600)
+        before = await validators.inspect(store.file_path(v, "mesh"))
+        after = await validators.inspect(d / "o" / "textured.glb")
+        same = before.get("vertices") == after.get("vertices") and before.get("faces") == after.get("faces") and \
+            all(abs(a - b) <= 1e-5 for a, b in zip(before.get("dimensions_m") or [], after.get("dimensions_m") or [])) and \
+            abs((before.get("area_m2") or 0) - (after.get("area_m2") or 0)) <= 1e-6 * max(1.0, before.get("area_m2") or 1)
+        files = _texture_files(d / "o") + [{"src": str(d / "side.png"), "role": "edit_before", "name": "edit_before.png"},
+                                           {"src": str(d / "edited.png"), "role": "edit_picture", "name": "edit_picture.png"},
+                                           {"src": str(d / "mask.png"), "role": "edit_mask", "name": "edit_mask.png"}]
+        old = (v.get("settings") or {}).get("texture") or {}
+        tr = {**old, "geometry_and_uvs_unchanged": bool(same), "renders": [f"render_{sv}.png" for sv in ("front", "right", "back", "left")],
+              # the base colour is measured again; the normal map is the parent's (copied), the seams are not re-measured
+              "map_checks": {**(old.get("map_checks") or {}), "unbaked_colour_area": pr.get("unbaked_colour_area")},
+              "seams": {"skipped": "not measured again after a region edit (the parent's seams were measured)"},
+              "edit": {"view": view, "box": box, "prompt": prompt, "texels_changed": pr.get("texels_changed"), "model": "MiniMax H3 edit",
+                       "seed": seed, "feather_px": feather, "parent": v["id"],
+                       "unchanged_check": "vertex count, face count, size and surface area of the model compared before and after"}}
+        boxtxt = ", ".join(f"{t:.2f}" for t in box)
+        return [Output("texture_set", files, model="MiniMax H3 region edit", settings={**(v.get("settings") or {}), "texture": tr},
+                       prompt=full, parent_id=v["id"],
+                       summary=f"Region edit of texture v{v['number']} ({view} side, box {boxtxt}): \"{prompt}\"; "
+                               f"{pr.get('texels_changed', 0):,} base-colour texels rewritten inside the box; normal and PBR maps copied "
+                               "unchanged; geometry " + ("unchanged" if same else "CHANGED") + ". The edited picture may not line up "
+                               "exactly with the model at the box's edge: check the renders.")]
+
+
+class TripoTexture(JobProvider):
+    """Optional cloud texturing (Tripo POST /v3/models/texture, texture model v3.5-20260815, read 23 Nov 2026 from
+    developers.tripo3d.com/en/docs/models-texture): the approved UV mesh is uploaded, Tripo paints it from a prompt or the approved
+    reference picture, and its result is baked onto the approved UVs (Tripo's own UVs and mesh are never kept), so geometry and UVs stay
+    as approved. settings: prompt (else the reference picture), quality = fast | standard | detailed | extreme, delight, tex."""
+    local = False
+    key, stage, title = "tripo_texture", "texture", "Tripo texture v3.5 (cloud, uses Tripo credits), baked onto your UVs"
+    MODEL = "v3.5-20260815"
+
+    def available(self) -> dict:
+        from . import tripo
+        s = tripo.status()
+        return {"ok": s["available"], "reason": s["reason"]}
+
+    async def work(self, ctx: RunContext, job: dict) -> list[Output]:
+        import asyncio
+        import json as _json
+
+        from .. import blender, config as C, db, jobs, quality_modes
+        from . import tripo
+        geo = next(v for v in ctx.inputs if v["group"] == "geometry")
+        uv = next(v for v in ctx.inputs if v["group"] == "uv")
+        d = C.CACHE_DIR / "pipeline" / job["id"]
+        d.mkdir(parents=True, exist_ok=True)
+        quality = ctx.settings.get("quality") or "standard"
+        if quality not in ("fast", "standard", "detailed", "extreme"):
+            raise ValueError("quality must be fast, standard, detailed or extreme")
+        body = {"model": self.MODEL, "pbr": True, "texture_quality": quality}
+        prompt = (ctx.settings.get("prompt") or "").strip()
+        pic = None
+        if not prompt:
+            ref = store.current(ctx.project["id"], "reference")
+            pic = store.file_path(ref, "picture") if ref else None
+            if not pic:
+                raise ValueError("give a prompt, or approve a reference picture for Tripo to follow")
+            body["delight"] = bool(ctx.settings.get("delight", True))
+        old = db.get_job(ctx.settings["_retry_job"]) if ctx.settings.get("_retry_job") else None
+        resume = ((old or {}).get("params") or {}).get("tripo_task")
+        got = await tripo.texture_task(job, store.file_path(uv, "mesh"), body, prompt, pic, d, resume)
+        await jobs.emit(job, progress=0.85, message="Baking Tripo's texture onto your approved UVs")
+        tex = int(ctx.settings.get("tex") or quality_modes.get("tex") or 2048)
+        (d / "cfg.json").write_text(_json.dumps({"tex": tex, "normal": True, "colors": "source"}), encoding="utf-8")
+        r = await asyncio.to_thread(blender._run, ["texture_bake", got["mesh"], str(store.file_path(uv, "mesh")), str(d / "t"), str(d / "cfg.json")], 2400)
+        t = got["tripo"]
+        return [Output("texture_set", _texture_files(d / "t"), model=f"Tripo texture {self.MODEL} + 3D Engine bake",
+                       settings={"texture": r, "geometry": geo["id"], "uv": uv["id"], "tripo": t, "tex": tex, "colors": "tripo"},
+                       prompt=prompt,
+                       summary=f"Tripo painted uv v{uv['number']} remotely (task {t['task_id']}, {t.get('credits_consumed')} credits, "
+                               f"{'prompt' if prompt else 'reference picture'}); baked onto the approved UVs at {tex}px; geometry and UVs "
+                               + ("unchanged." if r.get("geometry_and_uvs_unchanged") else "CHANGED."))]
+
+
 # ------------------------------------------------------------------ inspection
 class BlenderInspect(Provider):
     """Measures the input mesh (backend/blender/inspect_mesh.py); the result is a validation of that version, not a new version."""
@@ -751,7 +992,8 @@ class BlenderInspect(Provider):
 
 REGISTRY: dict[str, list[Provider]] = {k: [] for k in STAGES}
 for _p in (LocalReference(), LocalHDMesh(), TripoMesh("hd_mesh", "v3.1-20260211"), TripoMesh("prod_mesh", "P2-20260801"), BlenderInspect(),
-           LocalRepair(), LibraryImport(), LocalSegment(), LocalPartsEdit(), LocalRetopo(), LocalUV()):
+           LocalRepair(), LibraryImport(), LocalSegment(), LocalPartsEdit(), LocalRetopo(), LocalUV(), LocalTextureBake(), TripoTexture(),
+           LocalTextureEdit()):
     REGISTRY[_p.stage].append(_p)
 
 

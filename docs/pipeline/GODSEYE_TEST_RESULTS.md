@@ -1,5 +1,37 @@
 # Test results
 
+## Batch 7 (23 Nov 2026)
+
+| Test | Where | Result |
+|---|---|---|
+| Backend suite | `backend/tests` | **238 passed** (38 pipeline tests) |
+| Texture checks: a moved mesh fails; a map check that did not run fails as "not measured"; 30% unbaked fails; no normal map is reported, not failed | test | Pass |
+| **Test E**, real Blender, coloured dumbbell (red end at −X, blue at +X): HD mesh approved → UV job → approved → GENERATE TEXTURES (512 px) → base colour, normal, ORM, 4 renders, all gates pass, front render red on the left and blue on the right → approved → REGENERATE (no normal map) → v2. The geometry and UV versions keep the same SHA-256 for every file, stay approved, current and not stale; v1 is kept | test | Pass |
+| Region edit through the API, with a stand-in for H3 (no GPU in tests) that paints its crop yellow: a bad box is refused (400); front box over the red end → v2 (parent v1, inputs v1 + geometry + UVs), base colour changed, normal map identical, front render yellow in the box, blue end unchanged, **back of the red end still red** (not visible from the front, so untouched), geometry unchanged | test | Pass |
+| Tripo texture against a fake server: blocked while Tripo is off; request body exactly `{"model": "v3.5-20260815", "pbr": true, "texture_quality": "standard", "input": "file_1", "texture_prompt": {"text": ...}}`; every call has the bearer key; credits (40) and task id on the version; result baked onto the approved UVs (colours right in the render); task checkpointed in the job; key never stored | test | Pass |
+
+### Live on the real backend (RTX 3090, OptiX)
+
+| Project | Run | Result |
+|---|---|---|
+| Hollow rock `f6394a409bee4e5a`, retopo_mesh v1 + uv v3 | GENERATE TEXTURES, 4096 px | texture_set v1: bake 31.7 s; unbaked 0.0%; invalid normal texels 0.29%; seam jump mean 0.009 / p95 0.028 (1,559 seam edges); roughness, metallic, occlusion as maps; geometry and UVs unchanged. The source was 309 mm from this older retopo (made before the placement fix) and was aligned by bounds. Renders show the generator's stone colour and detail. **Waiting for your approval** |
+| Same | Region edit, front, box 0.18–0.42 × 0.28–0.50, "a patch of bright green moss growing on the rock" (real MiniMax H3) | texture_set v2 in 139 s: 928,627 texels rewritten; moss only in the box on the left rock; everything else unchanged; every gate passed. **Waiting for your approval** |
+| Desk fan `bde5197b8f3443aa`, retopo_mesh v3 (4 parts) + uv v3 | GENERATE TEXTURES, 4096 px, attempt 1 | **Failed**: invalid normal texels 3.81% (limit 2%), measured on a 512 px copy. Measured again at full resolution over the exact UV coverage: 0.19% (inside islands 0.13%, island edges 0.46%, none facing inward). The 512 px copy blends the fan's 1,586 tiny islands with the empty background. The map checks now run at the map's own size |
+| Same | Retry, attempt 2 | texture_set v2: bake 38.8 s; unbaked 0.46%; invalid normal texels 0.18%; seam jump mean 0.015 / p95 0.044 (4,055 seam edges); geometry and UVs unchanged. Renders: green body and blades, white guard, gold badge. **Waiting for your approval** |
+
+**Browser check (built-in browser):**
+- The Textures row shows the resolution, colour source and normal-map controls and REGENERATE TEXTURES.
+- Each texture version shows its maps and four renders.
+- Clicking a render opens the region editor.
+- A real mouse drag draws the box. "Edit region" stays disabled until a prompt is typed.
+- A fast drag first drew no box. The drag start is now kept in a ref.
+
+### Not verified in Batch 7
+- Tripo texturing with a real key: fake server only. The `texture_prompt.image` object shape is inferred from the docs, which show only `style_image`'s shape.
+- `colors = picture` (reference projected before the bake) was not run live.
+- No Demon comparison of the renders with the reference picture. The user judges the look.
+- No character was textured.
+
 ## Batch 6 (23 Nov 2026)
 
 | Test | Where | Result |

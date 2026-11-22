@@ -124,6 +124,31 @@ The assembly inspection merges seam duplicates **within each object only**. Weld
 | Repaired rock | 5,379 quads, outline 98.8%, lost 0.04% | 151 islands, coverage 69%, overlap 0, stretch p95 1.12 |
 | Fan parts | 6,649 faces, outline min 92.9%, lost 1.8%, size change 0.27% | 1,586 islands, coverage 35%, overlap 0.07% |
 
+## Texture versions (Batch 7, `validators.texture_checks`)
+
+| Check | Limit | Gate |
+|---|---|---|
+| Files unchanged since stored (SHA-256) | All match | Yes |
+| Geometry and UVs unchanged by texturing (positions and UVs compared array for array; region edits: vertex count, face count, size, area) | Unchanged | Yes |
+| Base colour map present | Present | Yes |
+| Colour left unbaked: share of the used texels left black | At most 0.02 | Yes; "not measured" fails |
+| Invalid normal-map texels (when a normal map was made) | At most 0.02 | Yes; "not measured" fails |
+| PBR channels (map, or the constant the source had) | — | No: reported |
+| Colour jump across UV seams (mean / p95, sampled on a welded copy) | Mean at most 0.05 | No: reported |
+| Texture size | — | No: reported |
+| Source aligned to the mesh by bounds | — | No: reported |
+
+A surface painted pure black also counts as "unbaked": the check cannot tell the two apart.
+
+The colour and normal checks run at the map's own resolution, over the UV coverage at that resolution. A 512 px copy of the fan's 4096 px normal map showed 3.81% invalid texels; at full resolution it was 0.19%. The copy blended 1,586 small islands with the empty background around them.
+
+**Measured live:**
+
+| Mesh | Unbaked colour | Invalid normal texels | Seam jump (mean / p95) |
+|---|---|---|---|
+| Rock, 4096 px | 0.0% | 0.29% | 0.009 / 0.028 |
+| Fan, 4096 px | 0.46% | 0.18% | 0.015 / 0.044 |
+
 ## How the fold limit was set (measured 22 Nov 2026)
 
 | Game mesh | Folded share |

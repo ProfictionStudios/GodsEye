@@ -167,8 +167,8 @@ def test_stage_is_blocked_until_its_input_is_approved(tmp_path):
 
 def test_unbuilt_stage_blocks_and_never_switches_provider(tmp_path):
     p = store.create_project("Sword")
-    r = asyncio.run(runner.start(p["id"], "texture", override=True))
-    assert r["state"] == S.BLOCKED and "Batch 7" in r["history"][-1]["note"]
+    r = asyncio.run(runner.start(p["id"], "rig", override=True))
+    assert r["state"] == S.BLOCKED and "Batch 8" in r["history"][-1]["note"]
     with pytest.raises(KeyError):
         providers.get("texture", "local_hd")
 
@@ -714,10 +714,7 @@ def test_retopo_then_uv_as_jobs_mesh_first(tmp_path, job_queue_inline):
     assert um["geometry_unchanged"] and um["overlap_share"] <= 0.01 and um["outside_share"] == 0 and uv["inputs"] == [rt["id"]]
     assert {f["role"] for f in uv["files"]} == {"mesh", "uv_preview"}
     runner.approve(uv["id"])
-    probs = store.resolve_inputs(p["id"], "texture")[1]
-    assert probs == []                                                            # geometry and UVs approved: only the provider is missing
-    t = asyncio.run(runner.start(p["id"], "texture"))
-    assert t["state"] == S.BLOCKED and "Batch 7" in t["history"][-1]["note"]
+    assert store.resolve_inputs(p["id"], "texture")[1] == []                     # geometry and UVs approved: textures may be made (Batch 7)
 
 
 @blender
@@ -753,3 +750,212 @@ def test_open_edges_block_only_a_print_asset(tmp_path):
     gate = lambda target: next(c for c in validators.mesh_checks(plane, target) if c["name"].startswith("open edges"))
     assert gate("print")["gate"] and not gate("print")["passed"]
     assert not gate("game")["gate"]
+
+
+# ------------------------------------------------------------------ Batch 7: textures (by button only, never changing the mesh or UVs)
+def test_texture_checks_gate_on_unchanged_geometry_and_measured_maps():
+    good = {"geometry_and_uvs_unchanged": True, "textures": [{"role": "base_color"}, {"role": "normal"}, {"role": "orm"}],
+            "map_checks": {"unbaked_colour_area": 0.0, "invalid_normal_texels": 0.003},
+            "seams": {"mean_difference": 0.01, "p95_difference": 0.04, "seam_edges": 300}, "pbr": {"roughness": "map", "metallic": 0.0},
+            "texture_size": 2048}
+    assert all(c["passed"] for c in validators.texture_checks(good))
+    moved = {c["name"] for c in validators.texture_checks({**good, "geometry_and_uvs_unchanged": False}) if c["gate"] and not c["passed"]}
+    assert moved == {"geometry and UVs unchanged by texturing"}
+    skipped = validators.texture_checks({**good, "map_checks": {"verdict": "skipped"}})
+    unb = next(c for c in skipped if c["name"].startswith("colour left unbaked"))
+    assert unb["value"] == "not measured" and unb["gate"] and not unb["passed"]          # not measured is not a pass
+    empty = next(c for c in validators.texture_checks({**good, "map_checks": {"unbaked_colour_area": 0.3, "invalid_normal_texels": 0}})
+                 if c["name"].startswith("colour left unbaked"))
+    assert not empty["passed"]
+    no_normal = validators.texture_checks({**good, "textures": [{"role": "base_color"}], "map_checks": {"unbaked_colour_area": 0.0}})
+    assert all(c["passed"] for c in no_normal if c["gate"]) and any(c["name"] == "normal map" for c in no_normal)
+
+
+COLOURED = r'''
+import bpy, sys
+a = sys.argv[sys.argv.index("--") + 1:]
+bpy.ops.wm.read_factory_settings(use_empty=True)
+def mat(name, rgb):
+    m = bpy.data.materials.new(name); m.use_nodes = True
+    b = next(n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    b.inputs["Base Color"].default_value = (*rgb, 1.0)
+    return m
+objs = []
+for x, rgb in ((-1.0, (0.8, 0.05, 0.05)), (1.0, (0.05, 0.1, 0.8))):
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x, 0, 0))
+    objs.append(bpy.context.active_object)
+    objs[-1].data.materials.append(mat("end%d" % len(objs), rgb))
+bpy.ops.mesh.primitive_cylinder_add(radius=0.12, depth=1.0, location=(0, 0, 0), rotation=(0, 1.5708, 0), vertices=24)
+objs.append(bpy.context.active_object)
+objs[-1].data.materials.append(mat("bar", (0.1, 0.7, 0.1)))
+for o in objs:
+    o.select_set(True)
+bpy.context.view_layer.objects.active = objs[0]
+bpy.ops.object.join()
+bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+bpy.ops.export_scene.gltf(filepath=a[0], export_format="GLB")
+'''
+
+
+def _coloured(tmp_path):
+    """A generator-style source with its own colours: a red end at -X, a blue end at +X, a green bar between them."""
+    import subprocess
+    s = tmp_path / "make_coloured.py"
+    s.write_text(COLOURED, encoding="utf-8")
+    out = tmp_path / "coloured.glb"
+    subprocess.run([find_blender()["exe"], "-b", "--factory-startup", "--python", str(s), "--", str(out)], capture_output=True, timeout=300)
+    assert out.is_file()
+    return out
+
+
+def _uv_project(tmp_path):
+    """An approved coloured HD mesh and its approved UVs (made by the UV stage), ready for GENERATE TEXTURES."""
+    p = store.create_project("Painted dumbbell", target="game")
+    hd = store.add_version(p["id"], "hd_mesh", "hd_mesh", [{"src": str(_coloured(tmp_path)), "role": "mesh"}])
+    store.add_validation(p["id"], version_id=hd["id"], run_id=None, kind="deterministic", checks=[validators.chk("m", 1, "1", True)],
+                         summary=json.dumps(validators.inspect_file(store.file_path(hd, "mesh"))))
+    store.approve(hd["id"])
+    u = asyncio.run(runner.start(p["id"], "uv"))
+    assert u["state"] == S.WAITING, (u["state"], u.get("error"))
+    runner.approve(u["outputs"][0])
+    return p, store.version(hd["id"]), store.version(u["outputs"][0])
+
+
+def _pixel(path, fx, fy):
+    with Image.open(path) as im:
+        im = im.convert("RGB")
+        return im.getpixel((int(fx * im.width), int(fy * im.height)))
+
+
+def _sha(v, role):
+    return next(f["sha256"] for f in v["files"] if f["role"] == role)
+
+
+@blender
+def test_generate_textures_bakes_onto_the_approved_uvs_and_regenerating_changes_nothing_else(tmp_path, job_queue_inline):
+    """Test E: textures are made only by the button, onto the approved mesh's approved UVs; making them again leaves the geometry and UV
+    files (their SHA-256) exactly as they were, and every texture run is a new version."""
+    p, hd, uv = _uv_project(tmp_path)
+    assert not [v for v in store.versions(p["id"]) if v["kind"] == "texture_set"]          # nothing is textured before the button
+    assert providers.get("texture").key == "blender_texture_bake"                         # the default is local, never Tripo
+    hashes = {v["id"]: [(f["role"], f["sha256"]) for f in v["files"]] for v in (hd, uv)}
+    t1 = asyncio.run(runner.start(p["id"], "texture", settings={"tex": 512}))
+    assert t1["state"] == S.WAITING, (t1["state"], t1.get("error"))
+    assert db.get_job(t1["job_id"])["kind"] == "pipeline_task"
+    v1 = store.version(t1["outputs"][0])
+    tr = v1["settings"]["texture"]
+    assert v1["kind"] == "texture_set" and v1["inputs"] == [hd["id"], uv["id"]] and v1["settings"]["source"] == hd["id"]
+    assert tr["geometry_and_uvs_unchanged"] and tr["texture_size"] == 512 and tr["map_checks"]["unbaked_colour_area"] <= 0.02
+    roles = {f["role"] for f in v1["files"]}
+    assert {"mesh", "map:base_color", "map:normal", "render_front", "render_right", "render_back", "render_left"} <= roles
+    checks = store.validations(v1["id"])[-1]["checks"]
+    assert all(c["passed"] for c in checks if c["gate"]), checks
+    front = store.file_path(v1, "render_front")                        # the colours came from the source: red at -X, blue at +X
+    left, right = _pixel(front, 0.2, 0.5), _pixel(front, 0.8, 0.5)
+    assert left[0] > 2 * left[2] and right[2] > 2 * right[0], (left, right)
+    runner.approve(v1["id"])
+    t2 = asyncio.run(runner.start(p["id"], "texture", settings={"tex": 512, "normal": False}))      # REGENERATE TEXTURES
+    assert t2["state"] == S.WAITING, (t2["state"], t2.get("error"))
+    v2 = store.version(t2["outputs"][0])
+    assert v2["number"] == 2 and "map:normal" not in {f["role"] for f in v2["files"]}
+    assert v2["settings"]["texture"]["geometry_and_uvs_unchanged"]
+    for v in (hd, uv):                                                  # Test E: the approved geometry and UVs are untouched
+        now = store.version(v["id"])
+        assert [(f["role"], f["sha256"]) for f in now["files"]] == hashes[v["id"]] and store.intact(now)
+        assert now["approved"] and not now["stale"]
+    assert store.current(p["id"], "geometry")["id"] == hd["id"] and store.current(p["id"], "uv")["id"] == uv["id"]
+    runner.approve(v2["id"])
+    assert store.current(p["id"], "texture")["id"] == v2["id"]
+    assert store.intact(store.version(v1["id"])) and store.version(v1["id"])["approved"]           # the older texture set is kept
+
+
+@blender
+def test_region_edit_rewrites_only_the_boxed_visible_colour_as_a_new_version(tmp_path, job_queue_inline, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app import comfy
+    from app.pipeline import api
+    p, hd, uv = _uv_project(tmp_path)
+    t = asyncio.run(runner.start(p["id"], "texture", settings={"tex": 512}))
+    v1 = store.version(t["outputs"][0])
+    seen = {}
+
+    async def nothing(*a, **k):
+        return None
+
+    async def fake_h3(task, params, seed, img, tag, on_progress, timeout=1800, cancelled=None):
+        # stands in for MiniMax H3 (no GPU in tests): the picture it returns is the crop it was given, painted yellow
+        seen.update(task=task, prompt=params["prompt"], img=img)
+        await on_progress(0.5, "editing")
+        out = tmp_path / "h3_out.png"
+        with Image.open(img) as im:
+            Image.new("RGB", im.size, (240, 220, 20)).save(out)
+        return {"files": [{"path": str(out)}]}
+    monkeypatch.setattr(comfy, "missing", lambda task, fast=True: [])
+    monkeypatch.setattr(comfy, "stage_input", lambda src: src)
+    monkeypatch.setattr(comfy, "run_workflow", fake_h3)
+    monkeypatch.setattr(jobs, "ensure_comfy", nothing)
+    monkeypatch.setattr(jobs, "gpu_prepare", nothing)
+    app = FastAPI()
+    app.include_router(api.router)
+    c = TestClient(app)
+    assert c.post(f"/api/pipeline/versions/{v1['id']}/texture-edit", json={"box": [0.5, 0.5, 0.4, 0.6], "prompt": "x"}).status_code == 400
+    r = c.post(f"/api/pipeline/versions/{v1['id']}/texture-edit",
+               json={"view": "front", "box": [0.05, 0.3, 0.35, 0.7], "prompt": "yellow paint on the red end"}).json()
+    assert r["state"] == S.WAITING, (r["state"], r.get("error"))
+    assert seen["task"] == "edit_h3" and "yellow paint on the red end" in seen["prompt"]
+    v2 = store.version(r["outputs"][0])
+    ed = v2["settings"]["texture"]["edit"]
+    assert v2["kind"] == "texture_set" and v2["parent_id"] == v1["id"] and v2["inputs"] == [v1["id"], hd["id"], uv["id"]]
+    assert ed["texels_changed"] > 0 and ed["view"] == "front" and v2["settings"]["texture"]["geometry_and_uvs_unchanged"]
+    assert _sha(v2, "map:base_color") != _sha(v1, "map:base_color") and _sha(v2, "map:normal") == _sha(v1, "map:normal")
+    checks = store.validations(v2["id"])[-1]["checks"]
+    assert all(c["passed"] for c in checks if c["gate"]), checks
+    fl, fr = _pixel(store.file_path(v2, "render_front"), 0.2, 0.5), _pixel(store.file_path(v2, "render_front"), 0.8, 0.5)
+    assert fl[0] > 150 and fl[1] > 150 and fl[2] < 110, fl                     # the boxed red end is yellow from the front
+    assert fr[2] > 2 * fr[0], fr                                                # the blue end, outside the box, is unchanged
+    back = _pixel(store.file_path(v2, "render_back"), 0.8, 0.5)                # the red end from behind: its back was not visible
+    assert back[0] > 2 * back[2] and back[1] < 120, back                       # from the front, so it is still red
+    assert store.intact(store.version(v1["id"])) and store.version(v1["id"])["status"] != "rejected"     # the edited version is kept
+    assert store.current(p["id"], "geometry")["id"] == hd["id"] and not store.version(uv["id"])["stale"]
+
+
+@blender
+def test_tripo_texture_is_baked_onto_the_approved_uvs_and_records_credits(tmp_path, tripo_env, job_queue_inline, monkeypatch):
+    import httpx
+    tr = tripo_env["tripo"]
+    p, hd, uv = _uv_project(tmp_path)
+    blocked = asyncio.run(runner.start(p["id"], "texture", provider="tripo_texture", settings={"prompt": "paint"}))
+    assert blocked["state"] == S.BLOCKED and "off by default" in blocked["history"][-1]["note"]          # off until switched on
+    tr.configure(enabled=True, key="sk-test-123")
+    painted = store.file_path(hd, "mesh").read_bytes()                  # Tripo's painted model: here, the coloured mesh itself
+    calls = []
+
+    def handler(req: httpx.Request):
+        calls.append((req.method, req.url.path, req.headers.get("authorization")))
+        if req.url.path == "/v3/files":
+            return httpx.Response(200, json={"code": 0, "data": {"file_token": "file_1"}})
+        if req.url.path == "/v3/models/texture":
+            calls.append(("body", json.loads(req.content)))
+            return httpx.Response(200, json={"code": 0, "data": {"task_id": "tx1"}})
+        if req.url.path == "/v3/tasks/tx1":
+            return httpx.Response(200, json={"code": 0, "data": {"task_id": "tx1", "type": "texture_model", "status": "success", "progress": 100,
+                                                                 "credits_consumed": 40.0, "output": {"model_url": "https://cdn.example/out/painted.glb"}}})
+        if req.url.path == "/out/painted.glb":
+            return httpx.Response(200, content=painted)
+        return httpx.Response(404, json={"code": 4001})
+    monkeypatch.setattr(tr, "TRANSPORT", httpx.MockTransport(handler))
+    r = asyncio.run(runner.start(p["id"], "texture", provider="tripo_texture", settings={"prompt": "red and blue paint", "tex": 512}))
+    assert r["state"] == S.WAITING, (r["state"], r.get("error"))
+    body = next(c[1] for c in calls if c[0] == "body")
+    assert body == {"model": "v3.5-20260815", "pbr": True, "texture_quality": "standard", "input": "file_1",
+                    "texture_prompt": {"text": "red and blue paint"}}
+    assert all(c[2] == "Bearer sk-test-123" for c in calls if c[0] in ("GET", "POST") and c[1].startswith("/v3/"))
+    v = store.version(r["outputs"][0])
+    t = v["settings"]["tripo"]
+    assert v["provider"] == "tripo_texture" and t["task_id"] == "tx1" and t["credits_consumed"] == 40.0
+    assert v["settings"]["texture"]["geometry_and_uvs_unchanged"] and v["inputs"] == [hd["id"], uv["id"]]
+    left, right = _pixel(store.file_path(v, "render_front"), 0.2, 0.5), _pixel(store.file_path(v, "render_front"), 0.8, 0.5)
+    assert left[0] > 2 * left[2] and right[2] > 2 * right[0], (left, right)
+    job = db.get_job(r["job_id"])
+    assert job["params"]["tripo_task"] == "tx1" and "sk-test-123" not in json.dumps(job)        # checkpoint kept, key never stored

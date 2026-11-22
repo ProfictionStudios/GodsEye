@@ -53,14 +53,21 @@ Batch 5 is done (architecture §3.10). No local semantic segmentation model is i
 
 Batch 6 is done (architecture §3.11). Retopo and UV run as `pipeline_task` jobs.
 
-Start **Batch 7** (texture stage, mesh-first):
-1. A texture provider that takes the approved geometry and UV versions.
-   - Option A: bake the source (HD) colours and PBR maps onto the UVs, reusing `process.py`'s bake functions.
-   - Option B: Hunyuan3D 2.1 PBR paint (installed) from the reference picture.
-2. A texture version records the exact geometry and UV versions (inputs), and never changes them. Test E: the geometry and UV hashes stay the same.
-3. Texture checks: map sizes, every map present, UV coverage of colour, seams, material assignment, renders from 4 sides compared with the reference (Demon, reported).
-4. Regenerate textures without touching the mesh, and region edits (mask plus prompt) if the paint model supports them.
+Batch 7 is done (architecture §3.12).
+- GENERATE TEXTURES bakes from the generator mesh onto the approved UVs (`blender_texture_bake`).
+- Region edits use MiniMax H3 on a side render (`texture_region_edit`, `POST /api/pipeline/versions/{vid}/texture-edit`).
+- Tripo texture is optional and has been tested against a fake server only.
+- Test E passes.
+- **Correction:** Hunyuan3D 2.1 PBR paint is not installed (this file said "installed" before Batch 7).
+- Texture versions on the rock (v1, v2) and the fan (v2) wait for the user's approval.
 
-Live projects ready for it: the rock `f6394a409bee4e5a` and the fan `bde5197b8f3443aa`.
+Start **Batch 8** (rig and animation; architecture §4: "a rig counts as passed only after measured joint deformation"):
+1. A rig check on the approved geometry: does it need a rig (spec `rig`, category), is it a single connected body, T- or A-pose, scale and up axis.
+2. A rig provider. Start from what exists: `backend/app/anim/` (Mesh2Motion bridge, `blender_rig.py` skeleton fit and weights).
+3. A measured joint deformation test as the gate: pose each joint through its range, then measure volume loss, self-intersections and candy-wrapper twist.
+4. A motion preview stage (`animation`) on the approved rig.
+5. Rig versions tied to the geometry version. A new mesh makes them stale (`DEPENDS`).
+
+Live projects: the rock `f6394a409bee4e5a` and the fan `bde5197b8f3443aa` do not need rigs. A character project is needed for Batch 8.
 
 Push to GitHub after every task (`git push origin main`): the user asked for this on 22 Nov 2026.

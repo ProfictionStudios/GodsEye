@@ -79,6 +79,10 @@ async def validate_version(v: dict, spec: dict, run_id: str | None) -> dict:
             before = validators.last_report(v["parent_id"]) or await validators.inspect(store.file_path(store.version(v["parent_id"]), "mesh"))
             checks += validators.repair_checks(before, rep, (v.get("settings") or {}).get("repair") or {})
         summary = json.dumps(rep)
+    elif v["kind"] == "texture_set":
+        checks = [validators.chk("files unchanged since stored (SHA-256)", store.intact(v), "all match", store.intact(v))]
+        checks += validators.texture_checks((v.get("settings") or {}).get("texture") or {})
+        summary = ""
     elif v["kind"] == "uv":
         checks = [validators.chk("files unchanged since stored (SHA-256)", store.intact(v), "all match", store.intact(v))]
         checks += validators.uv_checks((v.get("settings") or {}).get("uv") or {})

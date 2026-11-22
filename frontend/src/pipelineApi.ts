@@ -28,7 +28,8 @@ export type PRun = {
   outputs: string[]; job_id: string | null; error: string; history: PHist[]; retry_of: string | null; created: number;
   job?: { id: string; status: string; progress: number; message: string; stage: number; stages: string[] } | null;
 };
-export type PProvider = { key: string; stage: string; title: string; local: boolean; available: boolean; reason: string };
+export type PProvider = { key: string; stage: string; title: string; local: boolean; available: boolean; reason: string; editor?: boolean };
+export type PTextureEdit = { view: string; box: [number, number, number, number]; prompt: string; feather?: number };
 export type PStage = {
   stage: string; title: string; required: boolean; description: string; makes: string | null; needs: string[]; takes: string[];
   latest_run: PRun | null; runs: Pick<PRun, "id" | "state" | "label" | "attempt" | "provider" | "created" | "error" | "outputs">[];
@@ -63,6 +64,7 @@ export const pipeline = {
   subjects: (asset_id: string) => post<PSubjects>("/api/pipeline/subjects", { asset_id }),
   repairPlan: (pid: string) => j<PRepairPlan>(`/api/pipeline/projects/${pid}/repair-plan`),
   partsEdit: (vid: string, ops: Record<string, unknown>[]) => post<PRun>(`/api/pipeline/versions/${vid}/parts-edit`, { ops }),
+  textureEdit: (vid: string, b: PTextureEdit) => post<PRun>(`/api/pipeline/versions/${vid}/texture-edit`, b),
   tripo: () => j<PTripo>("/api/pipeline/tripo"),
   setTripo: (b: { enabled?: boolean; key?: string; remove_key?: boolean }) => post<PTripo>("/api/pipeline/tripo", b),
   file: (vid: string, role: string) => `/api/pipeline/versions/${vid}/file/${role}`,

@@ -14,7 +14,7 @@ Written 22 Nov 2026 (Batch 1). This plan builds on what God's Eye already has: i
 |---|---|
 | LLM (Ollama) | `qwen3.8:27b` (reasoning and vision, called "Demon"), `qwen3.6:27b` (coding), `qwen3.6:35b`, `qwen3.5:27b`, `qwen3.5:9b`, `qwen3-embedding:0.6b` |
 | 3D generation (ComfyUI) | TRELLIS.2 + Pixal3D (single-view default), Pixal3D multi-view, Hunyuan3D 2.0 multi-view (multi-view default), TripoSG, Stable Fast 3D, Hi3DGen |
-| 3D texturing | Hunyuan3D 2.1 PBR paint |
+| 3D texturing | Bake from the generator's textured mesh (3D Engine). **Correction (Batch 7): Hunyuan3D 2.1 PBR paint is not installed or integrated** (`models3d.py`: `integrated: False`, no files) |
 | Images | MiniMax H3 (text-to-image, edit, video), Z-Image Turbo, BiRefNet (cutout), MoGe (field of view) |
 
 Not fully installed: Hunyuan3D 2.0, Hunyuan3D 2.1 (shape), Hunyuan3D 2.0 mv turbo, TripoSplat.
@@ -58,7 +58,7 @@ On disk: each model folder holds `source/comfyui_original.glb` (never overwritte
 | 5. Segmentation | Split by material and connectivity, Demon naming, components, All Sides parts route | Semantic Simple / Balanced / Detailed; part completion (Quick Cap); hide, isolate, merge and split in the UI | 5 |
 | 6. Retopology | QuadriFlow with outline and surface checks, decimation fallback, LODs | Separate stage with its own versions; triangle vs quad choice; symmetry | 6 |
 | 7. UV | Smart project plus pack, `uv_edges.bin`, UV texture checks | Overlap and stretch metrics; 2D UV view; UV versions | 6 |
-| 8. Texture | Bake from high poly (colour, normal, roughness, metallic, AO, 1K to 8K); projection from the picture; Hunyuan3D 2.1 paint installed | **Textures are still made during the rebuild.** The mesh-first rule needs an explicit Generate Textures step; region edits; texture versions tied to geometry and UV versions | 7 |
+| 8. Texture | Bake from high poly (colour, normal, roughness, metallic, AO, 1K to 8K); projection from the picture; Hunyuan3D 2.1 paint (correction: not installed) | **Textures are still made during the rebuild.** The mesh-first rule needs an explicit Generate Textures step; region edits; texture versions tied to geometry and UV versions | 7 |
 | 9. Rig and animation | Anim Studio: Mesh2Motion rig, MoMask text-to-motion, mocap | Joint deformation test before "rigged"; skeleton presets | 8 |
 | 10. Export | GLB, FBX, OBJ, STL, blend; Unity URP / HDRP packages with import check; Blender hand-off | USD / USDZ / 3MF; Unreal path check; round-trip compare for every format | 9 |
 
@@ -314,6 +314,48 @@ Endpoints:
 - Reported: coverage, stretch, density spread, islands.
 
 **UI:** Retopo controls (quads or triangles, faces, smoothing); a UV button; the UV layout shown on the version.
+
+## 3.12 What Batch 7 added (23 Nov 2026)
+
+Correction to §1 and earlier handoffs: **Hunyuan3D 2.1 PBR paint is not installed or integrated.** `aimanager/models3d.py` records it as `integrated: False` with no files (it needs Tencent's own environment, a compiled CUDA rasteriser and about 21 GB of VRAM). Batch 7 therefore bakes from the generator's own textured mesh instead, and offers Tripo texturing as the optional cloud route.
+
+**Mesh-first rule:** nothing in the pipeline makes textures until the user presses **GENERATE TEXTURES** (or REGENERATE TEXTURES). The stage needs the current geometry and UVs approved, valid and not stale. Every run is a new `texture_set` version whose inputs are those two versions, so a new mesh or new UVs make it stale.
+
+**Local bake** (provider `blender_texture_bake`, default; `process.py` mode `texture_bake`, a `pipeline_task` job):
+- Colour source: the nearest generator mesh (`hd_mesh` / `prod_mesh`) in the UV version's lineage, which has the generator's own texture and full detail; `source_version` can name another mesh.
+- `colors = picture` projects the approved reference picture onto the source first.
+- Bakes onto a joined copy of the target (one shared layout, one pass): base colour (EMIT), tangent-space normal map from the HD surface (back-facing texels turned round), roughness / metallic / occlusion packed as ORM (or a constant when the source has one value).
+- The finished material goes onto the untouched parts. Positions and UVs are compared array for array before and after (`geometry_and_uvs_unchanged`).
+- An old target that sits away from its source (made before the Batch 6 placement fix) gets the source aligned by bounds; the mesh is not moved, and the shift is reported.
+- Output: `textured.glb`, `textures/*.png`, and flat-lit renders from the front, right, back and left.
+- Settings: `tex` (default: quality mode), `normal`, `colors`, `source_version`.
+
+**Region edit** (provider `texture_region_edit`, an editor: `POST /api/pipeline/versions/{vid}/texture-edit` with `view`, `box`, `prompt`):
+1. Render the chosen side (mode `render_side`).
+2. Crop around the box with context and give the crop to MiniMax H3 edit with the prompt.
+3. Paste the result back into the side picture.
+4. Mode `project_edit` writes the edited colour into the base-colour map only inside the (feathered) box and only on texels that this side can see (a ray from the camera plane must hit that texel's surface point first).
+- Normal and ORM maps are copied from the parent. Geometry is compared before and after.
+- The result is a new texture version (parent = the edited one, inputs = the edited version plus its geometry and UVs); the old one is kept.
+- The colour map is measured again; the seams are not.
+
+**Tripo texture** (provider `tripo_texture`, optional, cloud, off by default; `tripo.texture_task`; API read 23 Nov 2026 at `developers.tripo3d.com/en/docs/models-texture`):
+- Uploads the approved UV mesh (`POST /v3/files`).
+- Calls `POST /v3/models/texture` with `input` = the file token, `model` = `v3.5-20260815`, `pbr`, `texture_quality`, and `texture_prompt` = `{"text": ...}` or the reference picture as `{"image": {"file_token": ...}}`. `delight` is sent only with a picture.
+- The task id is checkpointed in the job before polling, so a retry polls the same task.
+- Tripo's painted model is used only as the colour source of a local bake onto the approved UVs. Tripo's mesh and UVs are never kept.
+- Credits consumed are recorded on the version.
+- Tested only against a fake server (no key).
+
+**Texture checks** (`validators.texture_checks`):
+- Gates: geometry and UVs unchanged; a base colour map; unbaked colour ≤ 2% of the used texels; invalid normal texels ≤ 2% when a normal map was made.
+- A measurement that did not run fails its gate as "not measured" instead of passing.
+- Reported: PBR channels, colour jump across UV seams, texture size, source alignment.
+
+**UI:**
+- Resolution, colour source and a normal-map switch (or prompt and quality for Tripo), then GENERATE TEXTURES or REGENERATE TEXTURES.
+- Each texture version shows its maps and four renders.
+- Clicking a render opens the region editor: drag a box, type what to change, "Edit region as a new version".
 
 ## 4. Batches
 

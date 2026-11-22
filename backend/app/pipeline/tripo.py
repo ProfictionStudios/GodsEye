@@ -149,4 +149,74 @@ async def run_job(j: dict):
                                                   "request": p.get("tripo_request")}, "files": files})
 
 
+async def _poll(c: httpx.AsyncClient, j: dict, task: str, lo: float, hi: float) -> dict:
+    t0 = time.time()
+    while True:
+        jobs.check(j)
+        d = await _call(c, "GET", f"/tasks/{task}")
+        st = d.get("status")
+        if st == "success":
+            return d
+        if st in TERMINAL_BAD:
+            raise TripoError(f"Tripo task {task} {st}: {d.get('error_code') or ''} {d.get('error_message') or ''}".strip())
+        await jobs.emit(j, progress=lo + (hi - lo) * (float(d.get("progress") or 0) / 100), message=f"Tripo: {st} {d.get('progress') or 0}%")
+        if time.time() - t0 > TIMEOUT_S:
+            raise TripoError(f"Tripo task {task} did not finish within {TIMEOUT_S // 60} minutes (it is still {st}); retry polls it again")
+        await asyncio.sleep(POLL_S)
+
+
+async def _download(url: str, stem: Path, default_ext: str) -> Path:
+    ext = Path(httpx.URL(url).path).suffix or default_ext
+    async with httpx.AsyncClient(timeout=300, transport=TRANSPORT) as dl:
+        r = await dl.get(url)
+        r.raise_for_status()
+    f = stem.with_suffix(ext)
+    f.write_bytes(r.content)
+    return f
+
+
+async def texture_task(j: dict, mesh: Path, body: dict, prompt: str, picture: Path | None, out: Path, resume: str | None = None) -> dict:
+    """Texture an uploaded mesh with Tripo (POST /v3/models/texture; docs read 23 Nov 2026): upload the mesh (POST /files, field "file"),
+    give its file_token as "input", and texture_prompt = {"text": ...} or {"image": {"file_token": ...}} (the reference picture, uploaded
+    the same way). The task id is saved in the job's params (tripo_task) before polling, so a retry polls the same task (resume) instead
+    of paying for a new one. Returns {"mesh": local path of Tripo's textured model, "tripo": {...}}. Tripo's mesh is used only as the
+    colour source of a bake onto the approved UVs."""
+    out.mkdir(parents=True, exist_ok=True)
+    async with _client() as c:
+        task = resume
+        if not task:
+            await jobs.emit(j, progress=0.03, message="Uploading the mesh to Tripo (remote processing, uses Tripo credits)")
+            with open(mesh, "rb") as f:
+                d = await _call(c, "POST", "/files", files={"file": (Path(mesh).name, f, "model/gltf-binary")})
+            req = {**body, "input": d["file_token"]}
+            if prompt:
+                req["texture_prompt"] = {"text": prompt}
+            else:
+                with open(picture, "rb") as f:
+                    d = await _call(c, "POST", "/files", files={"file": (Path(picture).name, f, jobs.mime_of(str(picture)))})
+                req["texture_prompt"] = {"image": {"file_token": d["file_token"]}}
+            d = await _call(c, "POST", "/models/texture", json=req)
+            task = d["task_id"]
+            j["params"]["tripo_task"] = task
+            j["params"]["tripo_request"] = {k: v for k, v in req.items() if k != "input"}
+            db.save_job(j)                                       # checkpoint: a retry polls this task instead of paying again
+            jobs.log_line(j, f"Tripo texture task {task} created ({body.get('model')}, {body.get('texture_quality')}, "
+                             f"{'prompt' if prompt else 'reference picture'})")
+        else:
+            jobs.log_line(j, f"Continuing Tripo texture task {task} (no new request, no new credits)")
+        d = await _poll(c, j, task, 0.1, 0.75)
+    await jobs.emit(j, progress=0.78, message="Downloading Tripo's textured model (its links expire after 5 minutes)")
+    o = d.get("output") or {}
+    if not o.get("model_url"):
+        raise TripoError(f"Tripo texture task {task} succeeded but returned no model_url")
+    got = await _download(o["model_url"], out / "tripo_textured", ".glb")
+    if o.get("rendered_image_url"):
+        try:
+            await _download(o["rendered_image_url"], out / "tripo_preview", ".png")
+        except httpx.HTTPError:
+            pass
+    return {"mesh": str(got), "tripo": {"task_id": task, "model": body.get("model"), "credits_consumed": d.get("credits_consumed"),
+                                        "request": j["params"].get("tripo_request")}}
+
+
 jobs.EXTRA_RUNNERS["tripo3d"] = run_job

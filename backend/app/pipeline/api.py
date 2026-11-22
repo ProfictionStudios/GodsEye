@@ -105,7 +105,8 @@ def pipeline_project(pid: str):
             j = jobs._jobs.get(last["job_id"]) or {}
             last["job"] = {k: j.get(k) for k in ("id", "status", "progress", "message", "stage", "stages")} if j else None
         _, problems = store.resolve_inputs(pid, st.key)
-        lst = providers.REGISTRY[st.key]
+        every = providers.REGISTRY[st.key]
+        lst = [pp for pp in every if not pp.editor]       # edit tools (parts, texture regions) run from a version, not as the stage's run
         av = lst[0].available()
         out.append({**w, "description": st.description, "makes": st.output, "needs": st.needs, "takes": st.takes,
                     "latest_run": last, "runs": [{k: r[k] for k in ("id", "state", "label", "attempt", "provider", "created", "error", "outputs")}
@@ -113,7 +114,7 @@ def pipeline_project(pid: str):
                     "versions": [v for v in vs if v["kind"] == st.output] if st.output else [],
                     "ready": not problems and any(pp.available()["ok"] for pp in lst),
                     "blocked_by": problems + ([] if any(pp.available()["ok"] for pp in lst) else [av["reason"]]),
-                    "providers": [pp.describe() for pp in lst]})
+                    "providers": [pp.describe() for pp in every]})
     return {"project": p, "current": cur, "stages": out, "inspected": insp, "events": memory.events(pid, 40)}
 
 
@@ -184,6 +185,31 @@ async def pipeline_parts_edit(vid: str, b: PartsEdit):
     if bad or not b.ops:
         raise HTTPException(400, f"operations must be among {sorted(allowed)}")
     return await runner.start(v["project_id"], "segment", provider="blender_parts_edit", inputs=[vid], settings={"ops": b.ops})
+
+
+class TextureEdit(BaseModel):
+    view: str = "front"
+    box: list[float]
+    prompt: str
+    feather: int | None = None
+    seed: int | None = None
+
+
+@router.post("/api/pipeline/versions/{vid}/texture-edit")
+async def pipeline_texture_edit(vid: str, b: TextureEdit):
+    """Region edit of a texture version: MiniMax H3 edits the boxed area of one side picture, and the result is written back into the
+    base-colour map inside the box where the surface is visible from that side. The result is a new texture version (the old one is
+    kept); the geometry and UV versions it was made for must still be approved and current."""
+    v = store.version(vid)
+    if not v or v["kind"] != "texture_set":
+        raise HTTPException(404, "texture version not found")
+    st = {k: x for k, x in b.model_dump().items() if x is not None}
+    try:
+        providers.LocalTextureEdit.check_settings(st)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    made_for = [i for i in (v.get("inputs") or []) if (store.version(i) or {}).get("group") in ("geometry", "uv")]
+    return await runner.start(v["project_id"], "texture", provider="texture_region_edit", inputs=[vid, *made_for], settings=st)
 
 
 @router.post("/api/pipeline/subjects")

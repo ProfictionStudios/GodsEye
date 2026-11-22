@@ -1,5 +1,40 @@
 # Progress: 3D Asset Pipeline
 
+## Batch 7: texture stage, by button only (23 Nov 2026)
+
+**Done**
+- **GENERATE TEXTURES** (provider `blender_texture_bake`, a `pipeline_task` job):
+  - nothing is textured until the user presses it;
+  - needs approved, valid, current geometry and UVs;
+  - each run is a new `texture_set` version tied to those two versions.
+- **Bake** (`process.py` mode `texture_bake`):
+  - Colour comes from the generator mesh the UVs descend from (or the reference picture projected onto it).
+  - Maps: base colour, a tangent normal map from the HD surface, and roughness / metallic / occlusion (packed ORM).
+  - Everything is baked onto a joined copy. The approved parts get the material, and their positions and UVs are compared before and after.
+  - Four flat-lit side renders.
+- **Region edit:**
+  - draw a box on a side render and say what to change;
+  - MiniMax H3 edits a crop around the box;
+  - the result is written into the base colour only inside the box and only where that side sees the surface;
+  - a new version; the old one is kept.
+- **Tripo texture (optional, cloud):**
+  - the documented `POST /v3/models/texture` request, with the task checkpointed for retry;
+  - Tripo's painted model is only a colour source baked onto the approved UVs.
+- **Texture checks:** geometry and UVs unchanged, base colour present, unbaked colour ≤ 2%, invalid normal texels ≤ 2%. A check that did not run fails as "not measured".
+- **UI:**
+  - resolution, colour source and normal-map controls, then GENERATE or REGENERATE TEXTURES;
+  - maps and renders on each version;
+  - a box-drawing region editor.
+- **Correction:** Hunyuan3D 2.1 PBR paint is not installed or integrated (the Batch 6 handoff said "installed"; `models3d.py` has `integrated: False`).
+- **Fixed while testing:**
+  - side renders showed whichever image node was active (the normal map) instead of the base colour;
+  - a region edit exported the old packed image;
+  - map checks at 512 px failed the fan's 4096 px normal map (3.8% "invalid", really 0.19%), so they now run at the map's own resolution.
+
+**Verified:** see [GODSEYE_TEST_RESULTS.md](GODSEYE_TEST_RESULTS.md), Batch 7.
+
+**Next:** Batch 8, rig and animation: rig check, rig, measured joint deformation, motion preview.
+
 ## Batch 6: retopology and UV stages (23 Nov 2026)
 
 **Done**
