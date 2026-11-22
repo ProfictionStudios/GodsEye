@@ -88,6 +88,18 @@ Each check is stored in `validations.checks` as name, measured value, limit, pas
 
 `merge_seams` comes first whenever anything is planned. Crumpled surfaces that are not skins are reported as not deterministically repairable.
 
+## Parts versions (Batch 5, `validators.parts_checks`)
+
+| Check | Limit | Gate |
+|---|---|---|
+| Parts | 1 or more | Yes |
+| Surface kept: parts' area without caps against the input's area | Within 0.1% | Yes |
+| Every part has faces | — | Yes |
+| Per part: closed volume (0 open, 0 non-manifold edges, measured after welding the part's own seams) | Closed | No: reported |
+| Per part: cap share | Over 25% flagged "mostly cap": a patch of another part's skin whose hidden surface was never generated | No: reported |
+
+The assembly inspection merges seam duplicates **within each object only**. Welding across parts fused neighbouring caps into 955 false non-manifold edges.
+
 ## How the fold limit was set (measured 22 Nov 2026)
 
 | Game mesh | Folded share |

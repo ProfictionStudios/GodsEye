@@ -230,6 +230,9 @@ def resolve_inputs(pid: str, stage: str, explicit: list[str] | None = None) -> t
             if v["group"] not in st.needs + st.takes:
                 problems.append(f"{st.title} does not take a {v['kind']}")
                 continue
+            if v["kind"] == st.output and not v["stale"]:
+                vin.append(v)          # editing this stage's own draft (a parts version before approval): no approval needed
+                continue
             if v["group"] in st.needs:
                 if not v["approved"]:
                     problems.append(f"{v['kind']} v{v['number']} is not approved")

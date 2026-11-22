@@ -3,6 +3,7 @@ import { ArrowLeft, Check, ChevronDown, ChevronRight, Cloud, Layers, Loader2, Lo
 import { api } from "../api";
 import { ACTIVE, pipeline, type PCheck, type PDetail, type PNew, type PProject, type PRepairPlan, type PStage, type PSubjects, type PTripo, type PVersion } from "../pipelineApi";
 import InspectViewer from "./InspectViewer";
+import ModelViewer from "./ModelViewer";
 import { Toggle } from "./ui";
 
 // 3D Asset Pipeline (docs/pipeline/GODSEYE_PIPELINE_ARCHITECTURE.md): one asset, its stages in order, every output a version with
@@ -73,8 +74,64 @@ function Measurements({ r }: { r: Record<string, any> }) {
   );
 }
 
-function VersionCard({ v, waiting, compare, onCompare, onAction }: {
+// A parts version: select / hide / isolate parts in 3D, each part's measured state, and edits that make a new version.
+type PartRow = { name: string; faces: number; area_share?: number; closed: boolean; open_edges: number; non_manifold_edges: number; cap_area_share: number };
+
+function PartsPanel({ v, onEdit }: { v: PVersion; onEdit: (ops: Record<string, unknown>[]) => Promise<void> }) {
+  const parts: PartRow[] = v.settings?.segment?.parts || [];
+  const [sel, setSel] = useState<string[]>([]);
+  const [hidden, setHidden] = useState<string[]>([]);
+  const [focus, setFocus] = useState<string | null>(null);
+  const [rename, setRename] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const run = async (ops: Record<string, unknown>[]) => { setBusy(true); try { await onEdit(ops); setSel([]); } finally { setBusy(false); } };
+  const toggle = (n: string) => setSel((s) => (s.includes(n) ? s.filter((x) => x !== n) : [...s, n]));
+  const isolate = (n: string) => setHidden(parts.map((p) => p.name).filter((x) => x !== n));
+  return (
+    <div className="mt-2 rounded-lg border border-line/60 p-2">
+      <ModelViewer url={pipeline.file(v.id, "mesh")} className="h-[340px] w-full rounded bg-viewport" selected={focus}
+        onSelect={(n) => { setFocus(n); if (n && !sel.includes(n)) setSel((s) => [...s, n]); }} hidden={hidden} />
+      <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
+        <button className="btn !py-0.5 text-[11px]" onClick={() => setHidden([])}>Show all</button>
+        <button className="btn !py-0.5 text-[11px]" disabled={sel.length < 2 || busy} onClick={() => run([{ op: "merge", parts: sel, name: sel[0] }])}>Merge selected ({sel.length})</button>
+        <span className="text-faint">Click a part in 3D or tick it below. Every edit makes a new version; this one is kept.</span>
+      </div>
+      <table className="mt-2 w-full text-[11.5px]">
+        <thead><tr className="text-faint"><th></th><th className="text-left">part</th><th className="text-right">surface</th><th className="text-right">state (measured)</th><th className="text-right">cap</th><th></th></tr></thead>
+        <tbody>
+          {parts.map((p) => (
+            <tr key={p.name} className={`border-t border-line/40 ${focus === p.name ? "bg-raised/60" : ""}`}>
+              <td className="py-1 pr-1"><input type="checkbox" checked={sel.includes(p.name)} onChange={() => toggle(p.name)} /></td>
+              <td className="py-1 pr-2">
+                {rename[p.name] !== undefined
+                  ? <span className="flex gap-1"><input className="field !w-32 !py-0 text-[11px]" value={rename[p.name]} onChange={(e) => setRename({ ...rename, [p.name]: e.target.value })} />
+                    <button className="text-ok" disabled={busy} onClick={() => { run([{ op: "rename", part: p.name, name: rename[p.name] }]); setRename(({ [p.name]: _, ...r }) => r); }}><Check size={12} /></button>
+                    <button className="text-faint" onClick={() => setRename(({ [p.name]: _, ...r }) => r)}><X size={12} /></button></span>
+                  : <button className="text-ink hover:text-gold" onClick={() => setFocus(p.name)} title="Highlight in 3D">{p.name}</button>}
+              </td>
+              <td className="py-1 text-right text-mute">{p.area_share !== undefined ? `${(p.area_share * 100).toFixed(1)}%` : "—"}</td>
+              <td className={`py-1 text-right ${p.closed ? "text-ok" : "text-warn"}`}>{p.closed ? "closed volume" : `open: ${p.open_edges} open, ${p.non_manifold_edges} non-manifold`}</td>
+              <td className={`py-1 text-right ${p.cap_area_share > 0.25 ? "text-warn" : "text-mute"}`} title={p.cap_area_share > 0.25 ? "Mostly flat cap: a patch of another part's skin; the surface under it was never generated" : "Flat caps where the part was cut"}>{(p.cap_area_share * 100).toFixed(0)}%</td>
+              <td className="py-1 pl-2 text-right whitespace-nowrap">
+                <button className="text-faint hover:text-ink" onClick={() => setHidden((h) => (h.includes(p.name) ? h.filter((x) => x !== p.name) : [...h, p.name]))}>{hidden.includes(p.name) ? "show" : "hide"}</button>
+                <button className="ml-1.5 text-faint hover:text-ink" onClick={() => isolate(p.name)}>isolate</button>
+                <button className="ml-1.5 text-faint hover:text-ink" onClick={() => setRename({ ...rename, [p.name]: p.name })}>rename</button>
+                {!p.closed && <button className="ml-1.5 text-faint hover:text-ink" disabled={busy} onClick={() => run([{ op: "cap", part: p.name }])}>cap</button>}
+                <button className="ml-1.5 text-faint hover:text-ink" disabled={busy} onClick={() => run([{ op: "split_loose", part: p.name }])}>split</button>
+                <button className="ml-1.5 text-faint hover:text-bad" disabled={busy || parts.length < 2} onClick={() => run([{ op: "delete", part: p.name }])}>delete</button>
+                <a className="ml-1.5 text-faint hover:text-ink" href={pipeline.file(v.id, `part:${p.name}`)} download={`${p.name}.glb`}>glb</a>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function VersionCard({ v, waiting, compare, onCompare, onAction, onPartsEdit }: {
   v: PVersion; waiting: boolean; compare: boolean; onCompare?: () => void; onAction: (a: "approve" | "reject" | "restore") => void;
+  onPartsEdit?: (vid: string, ops: Record<string, unknown>[]) => Promise<void>;
 }) {
   const [show3d, setShow3d] = useState(false);
   const [meas, setMeas] = useState(false);
@@ -100,10 +157,12 @@ function VersionCard({ v, waiting, compare, onCompare, onAction }: {
         {views.map((f) => <img key={f.role} src={pipeline.file(v.id, f.role)} className="h-28 w-28 shrink-0 rounded border border-line bg-viewport object-contain" title={f.role.slice(5)} />)}
         <div className="min-w-0 flex-1 text-[12px] text-mute">{v.summary || "No summary yet."}</div>
       </div>
+      {v.kind === "parts" && onPartsEdit ? <PartsPanel v={v} onEdit={(ops) => onPartsEdit(v.id, ops)} /> : <>
       {mesh && (glb
         ? <button className="btn mt-2 !py-1 text-[11.5px]" onClick={() => setShow3d(!show3d)}><Layers size={12} /> {show3d ? "Hide 3D view" : "Inspect in 3D"}</button>
         : <div className="mt-2 text-[11.5px] text-faint">{mesh.name}: the browser viewer shows GLB only; open it in Blender.</div>)}
       {show3d && glb && <InspectViewer url={pipeline.file(v.id, "mesh")} className="mt-2 h-[380px]" />}
+      </>}
       {v.validation ? <Checks checks={v.validation.checks} /> : <div className="mt-2 text-[11.5px] text-faint">Not measured yet.</div>}
       {v.validation?.report && <button className="mt-1 text-[11px] text-faint hover:text-ink" onClick={() => setMeas(!meas)}>{meas ? "Hide measurements" : "All measurements"}</button>}
       {meas && v.validation?.report && <Measurements r={v.validation.report} />}
@@ -248,17 +307,20 @@ function Compare({ versions }: { versions: PVersion[] }) {
   );
 }
 
-function StageRow({ s, d, busy, onRun, onRetry, onVersion }: {
+function StageRow({ s, d, busy, onRun, onRetry, onVersion, onPartsEdit }: {
   s: PStage; d: PDetail; busy: boolean; onRun: (stage: string, b: { provider?: string; settings?: Record<string, unknown>; variants?: number }) => void;
   onRetry: (rid: string) => void; onVersion: (vid: string, a: "approve" | "reject" | "restore") => void;
+  onPartsEdit: (vid: string, ops: Record<string, unknown>[]) => Promise<void>;
 }) {
   const r = s.latest_run;
   const [open, setOpen] = useState((!!r && r.state !== "APPROVED") || (!r && s.ready));
-  const [prov, setProv] = useState<string>(s.providers.find((p) => p.available)?.key || s.providers[0]?.key);
+  const provs = s.providers.filter((x) => !(x as { editor?: boolean }).editor);
+  const [prov, setProv] = useState<string>(provs.find((p) => p.available)?.key || provs[0]?.key);
   const [views, setViews] = useState("auto");
   const [variants, setVariants] = useState(1);
+  const [gran, setGran] = useState("balanced");
   const [cmp, setCmp] = useState<string[]>([]);
-  const p = s.providers.find((x) => x.key === prov) || s.providers[0];
+  const p = provs.find((x) => x.key === prov) || provs[0];
   const active = !!r && ACTIVE.has(r.state);
   const waiting = r?.state === "WAITING_FOR_USER";
   const status = r ? r.label : s.ready ? "Ready" : "Not started";
@@ -277,9 +339,9 @@ function StageRow({ s, d, busy, onRun, onRetry, onVersion }: {
       {open && (
         <div className="mt-2 pl-6">
           <div className="text-[12px] text-mute">{s.description}</div>
-          {s.providers.length > 1 ? (
+          {provs.length > 1 ? (
             <select className="field mt-2 !w-auto max-w-full !py-1 text-xs" value={prov} onChange={(e) => setProv(e.target.value)}>
-              {s.providers.map((x) => <option key={x.key} value={x.key}>{x.title}{x.available ? "" : " (cannot run)"}</option>)}
+              {provs.map((x) => <option key={x.key} value={x.key}>{x.title}{x.available ? "" : " (cannot run)"}</option>)}
             </select>
           ) : p && <div className="mt-1 text-[11.5px] text-faint">{p.local ? "" : <Cloud size={11} className="mr-1 inline" />}{p.title}</div>}
           {p && !p.available && <div className="mt-1 text-[11.5px] text-warn"><Lock size={11} className="mr-1 inline" />{p.reason}</div>}
@@ -303,7 +365,15 @@ function StageRow({ s, d, busy, onRun, onRetry, onVersion }: {
           )}
           {s.stage === "repair" && <RepairControls pid={d.project.id} refresh={d.events.length} busy={busy} canRun={!!p?.available && !active}
             onRun={(settings) => onRun("repair", { provider: prov, settings })} />}
-          {!["reference", "hd_mesh", "prod_mesh", "texture", "repair"].includes(s.stage) && (
+          {s.stage === "segment" && (
+            <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+              <select className="field !w-auto !py-1 text-xs" value={gran} onChange={(e) => setGran(e.target.value)}>
+                <option value="simple">Simple (large volumes)</option><option value="balanced">Balanced</option><option value="detailed">Detailed (small parts too)</option></select>
+              <button className="btn btn-gold !py-1.5 text-xs" disabled={!canRun} onClick={() => onRun("segment", { provider: prov, settings: { granularity: gran } })}>Segment the current mesh</button>
+              <span className="text-[11px] text-faint">Parts are volumes cut at their necks; thin sheets are their own parts. Caps are flat.</span>
+            </div>
+          )}
+          {!["reference", "hd_mesh", "prod_mesh", "texture", "repair", "segment"].includes(s.stage) && (
             <button className="btn btn-gold mt-3 !py-1.5 text-xs" disabled={!canRun} onClick={() => onRun(s.stage, { provider: prov })}>
               {s.stage === "inspect" ? "Inspect newest mesh" : `Run ${s.title}`}</button>
           )}
@@ -321,7 +391,7 @@ function StageRow({ s, d, busy, onRun, onRetry, onVersion }: {
           {cmp.length >= 2 && <Compare versions={meshVersions.filter((v) => cmp.includes(v.id))} />}
           <div className="mt-3 space-y-2">
             {[...s.versions].reverse().map((v) => (
-              <VersionCard key={v.id} v={v} waiting={!!v.run_id && runIds.has(v.run_id)} compare={cmp.includes(v.id)}
+              <VersionCard key={v.id} v={v} waiting={!!v.run_id && runIds.has(v.run_id)} compare={cmp.includes(v.id)} onPartsEdit={onPartsEdit}
                 onCompare={isMesh && meshVersions.length > 1 ? () => setCmp((c) => (c.includes(v.id) ? c.filter((x) => x !== v.id) : [...c, v.id].slice(-3))) : undefined}
                 onAction={(a) => onVersion(v.id, a)} />
             ))}
@@ -475,6 +545,7 @@ export default function AssetPipeline({ onBack }: { onBack: () => void }) {
                     <StageRow key={s.stage} s={s} d={d} busy={busy}
                       onRun={(stage, b) => act(() => pipeline.run(d.project.id, stage, b))}
                       onRetry={(rid) => act(() => pipeline.retry(rid))}
+                      onPartsEdit={(vid, ops) => act(() => pipeline.partsEdit(vid, ops))}
                       onVersion={(vid, a) => act(() => (a === "approve" ? pipeline.approve(vid) : a === "restore" ? pipeline.approve(vid, "restored as the current version") : pipeline.reject(vid)))} />
                   ))}
                   <details className="card p-4 text-[12px]">

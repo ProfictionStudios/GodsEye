@@ -222,6 +222,30 @@ def repair_checks(before: dict, after: dict, repair: dict) -> list[dict]:
     ]
 
 
+CAP_HEAVY = 0.25        # a part whose flat caps are more than this share of its surface was a patch of another part's skin
+
+
+def parts_checks(seg: dict) -> list[dict]:
+    """A parts version: the surface kept, every part has faces, and per part whether it is a closed volume (measured, never assumed) and
+    how much of it is flat cap (a cap stands in for a surface the generator never made: hair over a head leaves the head open there)."""
+    parts = seg.get("parts") or []
+    sa = seg.get("surface_area_m2") or {}
+    out = [chk("parts", len(parts), ">= 1", len(parts) >= 1)]
+    if sa.get("input"):
+        diff = abs((sa.get("parts_without_caps") or 0) - sa["input"]) / sa["input"]
+        out.append(chk("surface kept (parts without caps vs input)", round(diff, 5), "<= 0.001", diff <= 0.001))
+    out.append(chk("every part has faces", min((p.get("faces") or 0) for p in parts) if parts else 0, "> 0",
+                   all((p.get("faces") or 0) > 0 for p in parts)))
+    for p in parts:
+        cap = p.get("cap_area_share") or 0
+        state = "closed volume" if p.get("closed") else f"open: {p.get('open_edges', 0)} open, {p.get('non_manifold_edges', 0)} non-manifold edges"
+        out.append(chk(f"part {p['name']}", state, "closed volume", bool(p.get("closed")), gate=False,
+                       note=(f"{(p.get('area_share') or 0):.1%} of the surface; caps {cap:.0%}"
+                             + ("; mostly cap: a patch of another part's skin, its hidden surface was never generated (AI completion needed)"
+                                if cap > CAP_HEAVY else ""))))
+    return out
+
+
 def mesh_checks(rep: dict, target: str = "general") -> list[dict]:
     """Checks from an inspection report. Open edges and non-manifold edges block only a 3D-print asset (a watertight solid is required
     there); for other targets they are reported, because an open sheet or a hollow part can be intended."""

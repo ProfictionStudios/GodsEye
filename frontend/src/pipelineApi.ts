@@ -62,6 +62,7 @@ export const pipeline = {
   reject: (vid: string, note = "") => post<unknown>(`/api/pipeline/versions/${vid}/reject`, { note }),
   subjects: (asset_id: string) => post<PSubjects>("/api/pipeline/subjects", { asset_id }),
   repairPlan: (pid: string) => j<PRepairPlan>(`/api/pipeline/projects/${pid}/repair-plan`),
+  partsEdit: (vid: string, ops: Record<string, unknown>[]) => post<PRun>(`/api/pipeline/versions/${vid}/parts-edit`, { ops }),
   tripo: () => j<PTripo>("/api/pipeline/tripo"),
   setTripo: (b: { enabled?: boolean; key?: string; remove_key?: boolean }) => post<PTripo>("/api/pipeline/tripo", b),
   file: (vid: string, role: string) => `/api/pipeline/versions/${vid}/file/${role}`,

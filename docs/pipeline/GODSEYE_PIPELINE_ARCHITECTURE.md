@@ -246,6 +246,40 @@ Endpoints:
 
 **Library:** `/api/3d/models` hides meshes made by pipeline runs (`report.json pipeline_run`) unless `?all=true`.
 
+## 3.10 What Batch 5 added (22 Nov 2026)
+
+**Segment stage** (provider `blender_segment`, `process.py` mode `segment`): parts are **volumes**, not patches of skin.
+1. The mesh's inside is filled on a voxel grid (96 cells on the longest side) by ray parity along x, y and z (majority vote).
+2. The distance to the surface is measured.
+3. Every voxel climbs to its local thickness maximum (a watershed).
+4. Two volumes stay apart only at a neck: a joint narrower than a share of the thinner one's thickness. That share is 0.55 for simple, 0.72 for balanced and 0.86 for detailed.
+5. Faces take the label of the volume behind them. Faces with no volume behind them (blades, wires, cloth) become thin-sheet parts by connectivity.
+6. Labels are made on a 40k-face copy and transferred to the full mesh.
+7. Cut openings get flat caps (simple loops only). Caps carry their own material slot, `ge_cap`, so they survive GLB and can be removed exactly when parts are merged.
+
+**Tried and dropped:**
+
+| Approach | Result |
+|---|---|
+| Texture-colour regions | 15 "parts" on a plain stone pillar; about half of each part was cap |
+| Surface thickness classes | Same problem |
+
+**Names:** Demon names the parts from a numbered colour sheet (front and back) plus the reference picture. This is best effort; without the vision model the parts keep their `part_N` names.
+
+**Outputs** (a `parts` version, geometry group):
+- `parts.glb` (a hierarchy);
+- one GLB per part (`part:<name>` file roles);
+- the parts sheet;
+- per-part measures: faces, surface share, open and non-manifold edges after capping, closed or not, volume, cap share.
+
+**Part editing** (`POST /api/pipeline/versions/{vid}/parts-edit`, provider `blender_parts_edit`): rename, merge (the caps between the merged parts are removed, so the surface is continuous again), delete, cap, split_loose. Every edit is a new version.
+
+**UI:**
+- A parts panel: a 3D view where parts can be selected, hidden and isolated.
+- A table with each part's measured state and cap share; a cap share over 25% is flagged as "patch of skin".
+- Rename, merge, cap, split, delete, and a GLB download per part.
+- A granularity choice on the stage.
+
 ## 4. Batches
 
 | Batch | Delivers | Done when (tests) |

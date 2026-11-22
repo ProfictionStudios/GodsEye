@@ -57,15 +57,25 @@ try:
                 "uv_layers": max(len(o.data.uv_layers) for o in objs), "faces": tri + quad + ngon, "triangles": tri, "quads": quad,
                 "ngons": ngon, "game_triangles": game_tris})
 
+    # seam duplicates are merged inside each object only: separate parts of an assembly stay separate (welding across parts fused the
+    # flat caps of neighbouring parts into 955 'non-manifold' edges on a segmented fan, 22 Nov 2026)
     bm = bmesh.new()
+    raw_v = nonfinite = 0
     for o in objs:
         me = o.data.copy()
         me.transform(o.matrix_world)
+        b1 = bmesh.new()
+        b1.from_mesh(me)
+        raw_v += len(b1.verts)
+        nonfinite += sum(1 for v in b1.verts if not all(math.isfinite(c) for c in v.co))
+        bmesh.ops.remove_doubles(b1, verts=b1.verts, dist=1e-6)
+        b1.to_mesh(me)
+        b1.free()
         bm.from_mesh(me)
         bpy.data.meshes.remove(me)
-    raw_v = len(bm.verts)
-    nonfinite = sum(1 for v in bm.verts if not all(math.isfinite(c) for c in v.co))
-    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-6)
+    bm.verts.index_update()      # several from_mesh calls leave each object's own numbering: renumber before counting pieces
+    bm.edges.index_update()
+    bm.faces.index_update()
     bm.verts.ensure_lookup_table()
     bm.faces.ensure_lookup_table()
     bm.normal_update()

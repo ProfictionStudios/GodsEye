@@ -169,6 +169,23 @@ def pipeline_repair_plan(pid: str):
             "unrepairable": validators.unrepairable(rep), "note": ""}
 
 
+class PartsEdit(BaseModel):
+    ops: list[dict]
+
+
+@router.post("/api/pipeline/versions/{vid}/parts-edit")
+async def pipeline_parts_edit(vid: str, b: PartsEdit):
+    """Rename, merge, delete, cap or split parts of a parts version: the result is a new parts version (the old one is kept)."""
+    v = store.version(vid)
+    if not v or v["kind"] != "parts":
+        raise HTTPException(404, "parts version not found")
+    allowed = {"rename", "merge", "delete", "cap", "split_loose"}
+    bad = [o.get("op") for o in b.ops if o.get("op") not in allowed]
+    if bad or not b.ops:
+        raise HTTPException(400, f"operations must be among {sorted(allowed)}")
+    return await runner.start(v["project_id"], "segment", provider="blender_parts_edit", inputs=[vid], settings={"ops": b.ops})
+
+
 @router.post("/api/pipeline/subjects")
 async def pipeline_subjects(b: SubjectsReq):
     """Separate subjects in an uploaded picture (largest first, boxes in pixels) so the user can pick which one to build."""

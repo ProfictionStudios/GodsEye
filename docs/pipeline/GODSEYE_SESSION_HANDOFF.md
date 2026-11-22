@@ -49,11 +49,12 @@ Batches 2 and 3 are done (architecture §3.7 and §3.8). The UI is `frontend/src
 
 Batch 4 is done (architecture §3.9): repair stage, rollback, restore, self-intersections, cavity test, library import, and the thickened-skin rebuild route.
 
-Start **Batch 5** (segmentation):
-1. A segment stage with simple, balanced and detailed modes. Parts must be real separate geometry, building on the existing split by material and connectivity in `process.py` and `components.py`.
-2. Check whether each part is a closed volume (measured, never claimed).
-3. Quick Cap per part (`repair_mesh.py quick_cap`).
-4. Part operations in the UI: select, hide, isolate, rename, merge, split, delete, restore, export a part.
-5. Record in the research whether any local semantic segmentation model is installed (no download without the user's yes).
+Batch 5 is done (architecture §3.10). No local semantic segmentation model is installed; the volume watershed is deterministic.
+
+Start **Batch 6** (Retopo and UV stages):
+1. Retopo as its own stage on the current geometry (including a parts version: per part), using the `process.py` QuadriFlow route **without** baking textures (mesh-first). Quads or triangles, a face budget from the spec or the quality mode.
+2. Checks after retopo: silhouette against the source, thin features lost (surface lost), size, closed, self-intersections.
+3. UV stage: unwrap and pack as a new UV version, with overlap and stretch metrics and a 2D UV preview.
+4. A new geometry version must make old UVs stale (already in the store rules).
 
 Push to GitHub after every task (`git push origin main`): the user asked for this on 22 Nov 2026.

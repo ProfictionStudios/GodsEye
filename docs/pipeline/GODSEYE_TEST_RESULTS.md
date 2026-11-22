@@ -1,5 +1,32 @@
 # Test results
 
+## Batch 5 (22 Nov 2026)
+
+| Test | Where | Result |
+|---|---|---|
+| Backend suite | `backend/tests` | **231 passed** (31 pipeline tests) |
+| Parts checks: surface kept, every part has faces, per-part closed or open reported, cap over 25% flagged | test | Pass |
+| Real Blender dumbbell (two blocks joined by a thin bar): balanced → 2 volumes, both **closed**, caps under 10%, neither block swallowed the other; rename → new version, old version intact; merge → one **closed** volume (the caps between were removed) | test | Pass |
+
+### Segmentation methods compared on real generator meshes (balanced)
+| Mesh | Texture-colour regions | Surface thickness classes | **Volume watershed (kept)** |
+|---|---|---|---|
+| Stone pillar (one volume) | 15 parts, caps about 50% | 15 parts | **1 part** |
+| Chest | 14 parts, caps about 50% | 14 parts | **1 part, closed** (detailed: body plus 7 corner fittings) |
+| Desk fan | 5 parts | 22 parts | **4 parts**: base and stand, motor housing, blades and front guard, guard ring; caps 0.3–2.4% |
+| Time | 25–37 s | 101–109 s | 24–41 s |
+
+### Live on the real backend
+- "Desk fan (segmentation test)": the library fan was imported and approved, then **Segment (balanced) in 63 s**.
+- Demon (qwen3.8:27b) named the parts "fan blades", "base", "motor housing" and "front guard".
+- 19 checks; gates passed.
+- Each part is reported as open: blades 560 open / 26 non-manifold edges, base 27 / 13, motor housing 137 / 45, front guard 494 / 41.
+- In the UI: the parts table shows each state, and **rename "fan_blades" → "blades"** made parts v3 while keeping v2.
+
+### Not verified in Batch 5
+- Merge, delete, cap and split were tested on the dumbbell, but not run live on the fan.
+- No character (Test B) has been segmented yet.
+
 ## Batch 4 (22 Nov 2026)
 
 | Test | Where | Result |

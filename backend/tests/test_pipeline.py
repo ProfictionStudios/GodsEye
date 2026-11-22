@@ -575,6 +575,87 @@ def test_inspection_counts_faces_that_cross_each_other(tmp_path):
     assert solo["self_intersections"]["pairs"] == 0
 
 
+# ------------------------------------------------------------------ Batch 5: segmentation into volumes, part editing
+DUMBBELL = r'''
+import bpy, sys
+a = sys.argv[sys.argv.index("--") + 1:]
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(-1.0, 0, 0))
+left = bpy.context.active_object
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(1.0, 0, 0))
+right = bpy.context.active_object
+bpy.ops.mesh.primitive_cylinder_add(radius=0.12, depth=1.4, location=(0, 0, 0), rotation=(0, 1.5708, 0), vertices=24)
+bar = bpy.context.active_object
+for o in (right, bar):
+    m = left.modifiers.new("u", "BOOLEAN"); m.operation = "UNION"; m.object = o; m.solver = "EXACT"
+    bpy.context.view_layer.objects.active = left
+    bpy.ops.object.modifier_apply(modifier=m.name)
+    bpy.data.objects.remove(o, do_unlink=True)
+left.modifiers.new("s", "SUBSURF").levels = 2
+bpy.ops.object.modifier_apply(modifier="s")
+bpy.ops.export_scene.gltf(filepath=a[0], export_format="GLB")
+'''
+
+
+def _dumbbell(tmp_path):
+    import subprocess
+    s = tmp_path / "make.py"
+    s.write_text(DUMBBELL, encoding="utf-8")
+    out = tmp_path / "dumbbell.glb"
+    subprocess.run([find_blender()["exe"], "-b", "--factory-startup", "--python", str(s), "--", str(out)], capture_output=True, timeout=300)
+    assert out.is_file()
+    return out
+
+
+def test_parts_checks_say_which_parts_are_closed_and_which_are_mostly_cap():
+    seg = {"surface_area_m2": {"input": 2.0, "parts_without_caps": 2.0},
+           "parts": [{"name": "base", "faces": 100, "closed": True, "area_share": 0.8, "cap_area_share": 0.02},
+                     {"name": "hair", "faces": 40, "closed": False, "open_edges": 12, "non_manifold_edges": 0, "area_share": 0.2,
+                      "cap_area_share": 0.4}]}
+    c = {x["name"]: x for x in validators.parts_checks(seg)}
+    assert c["surface kept (parts without caps vs input)"]["passed"] and c["every part has faces"]["passed"]
+    assert c["part base"]["passed"] and c["part base"]["value"] == "closed volume"
+    assert not c["part hair"]["passed"] and not c["part hair"]["gate"] and "mostly cap" in c["part hair"]["note"]
+
+
+@blender
+def test_segmentation_cuts_volumes_at_the_neck_and_edits_make_new_versions(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.pipeline import api
+
+    async def no_names(d, rep, pic, what):
+        return {"skipped": "test"}
+    monkeypatch.setattr(providers, "name_parts", no_names)
+    p = store.create_project("Dumbbell", target="game")
+    hd = store.add_version(p["id"], "hd_mesh", "hd_mesh", [{"src": str(_dumbbell(tmp_path)), "role": "mesh"}])
+    store.add_validation(p["id"], version_id=hd["id"], run_id=None, kind="deterministic", checks=[validators.chk("m", 1, "1", True)])
+    store.approve(hd["id"])
+    r = asyncio.run(runner.start(p["id"], "segment", settings={"granularity": "balanced"}))
+    assert r["state"] == S.WAITING, r
+    v = store.version(r["outputs"][0])
+    parts = v["settings"]["segment"]["parts"]
+    assert len(parts) >= 2                                                   # the two blocks are separate volumes
+    big = sorted(parts, key=lambda x: -x["area_share"])[:2]
+    assert all(x["closed"] for x in big) and all(x["cap_area_share"] < 0.1 for x in big)   # cut at the narrow bar: small, closed caps
+    assert big[0]["area_share"] <= 0.62                                      # neither block swallowed the other (the bar goes with one)
+    roles = {f["role"] for f in v["files"]}
+    assert "mesh" in roles and sum(1 for x in roles if x.startswith("part:")) == len(parts)
+    app = FastAPI(); app.include_router(api.router); c = TestClient(app)
+    names = [x["name"] for x in parts]
+    e = c.post(f"/api/pipeline/versions/{v['id']}/parts-edit", json={"ops": [{"op": "rename", "part": names[0], "name": "Left Block"}]}).json()
+    assert e["state"] == S.WAITING, e.get("error")
+    v2 = store.version(e["outputs"][0])
+    assert "left_block" in {x["name"] for x in v2["settings"]["segment"]["parts"]} and v2["parent_id"] == v["id"]
+    assert store.intact(v)                                                   # the old parts version is kept as it was
+    m = c.post(f"/api/pipeline/versions/{v2['id']}/parts-edit",
+               json={"ops": [{"op": "merge", "parts": ["left_block"] + names[1:], "name": "whole"}]}).json()
+    assert m["state"] == S.WAITING, m.get("error")
+    whole = store.version(m["outputs"][0])["settings"]["segment"]["parts"]
+    assert [x["name"] for x in whole] == ["whole"] and whole[0]["closed"], whole   # the facing caps were removed: one closed volume again
+    assert c.post(f"/api/pipeline/versions/{v['id']}/parts-edit", json={"ops": [{"op": "explode"}]}).status_code == 400
+
+
 # ------------------------------------------------------------------ Blender inspection (real 3D Engine)
 
 

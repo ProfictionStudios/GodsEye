@@ -4056,6 +4056,658 @@ def run_carve(glb, spec_path, out_glb):
     emit(report)
 
 
+# ------------------------------------------------------------------ pipeline segmentation (Batch 5, 22 Nov 2026)
+# k = thickness classes; min_share = smallest part (share of the surface); max_parts. Tripo's levels: simple 3-6, balanced 6-15, detailed 15+.
+SEG_LEVELS = {"simple": {"k": 3, "min_share": 0.03, "max_parts": 6},
+              "balanced": {"k": 5, "min_share": 0.01, "max_parts": 15},
+              "detailed": {"k": 8, "min_share": 0.004, "max_parts": 30}}
+
+
+def _sdf(o, size):
+    """Shape diameter of every face (Shapira et al. 2008): rays into the volume in a 60-degree cone around the inward normal, the median
+    of the distances that agree. A part has one thickness; it changes where parts meet (a neck, a handle's root), so cutting by it gives
+    volumes, not surface patches (22 Nov 2026: cutting by texture colour gave 15 'parts' on a plain stone pillar, half of each part a cap)."""
+    from mathutils.bvhtree import BVHTree
+    m = o.data
+    tree = BVHTree.FromPolygons([v.co for v in m.vertices], [tuple(p.vertices) for p in m.polygons])
+    n = len(m.polygons)
+    nor = np.empty(n * 3); m.polygons.foreach_get("normal", nor); nor = nor.reshape(-1, 3)
+    cen = np.empty(n * 3); m.polygons.foreach_get("center", cen); cen = cen.reshape(-1, 3)
+    out = np.full(n, np.nan)
+    eps = size * 1e-4
+    tilts = [(0.0, 0.0)] + [(math.radians(30), a) for a in (0, 2.1, 4.2)] + [(math.radians(55), a) for a in (1.05, 3.15, 5.25)]
+    for i in range(n):
+        nv = Vector(nor[i])
+        if nv.length < 0.5:
+            continue
+        d0 = -nv
+        t = d0.orthogonal().normalized(); b = d0.cross(t)
+        c = Vector(cen[i]) - nv * eps
+        ds = []
+        for ang, az in tilts:
+            dv = (d0 * math.cos(ang) + (t * math.cos(az) + b * math.sin(az)) * math.sin(ang)).normalized()
+            loc, hn, _, dist = tree.ray_cast(c, dv, size)
+            if loc is not None and hn.dot(dv) > 0:          # met the far side of the volume (facing away from the ray)
+                ds.append(dist)
+        if ds:
+            ds.sort()
+            med = ds[len(ds) // 2]
+            keep = [x for x in ds if abs(x - med) <= max(0.5 * med, eps)]
+            out[i] = keep[len(keep) // 2]
+    return out
+
+
+def _labels_to_regions(m, lab, min_share, max_parts):
+    """Connected regions of one label; regions under min_share of the surface join the neighbour they share most edges with (the
+    threshold grows until at most max_parts remain). Returns face -> region, largest first."""
+    n = len(m.polygons)
+    ls, lt, area, pid, li = _poly_loops(m)
+    a, b = _face_pairs(m, pid, li)
+    total = max(float(area.sum()), 1e-12)
+    thr = min_share
+    for _ in range(80):
+        comp, k = _components(n, a, b, lab)
+        carea = np.bincount(comp, weights=area, minlength=k)
+        clab = np.arange(k)
+        small = carea < thr * total
+        ca, cb = comp[a], comp[b]
+        cross = ca != cb
+        nb = {}
+        for s_, d_ in zip(np.concatenate([ca[cross], cb[cross]]).tolist(), np.concatenate([cb[cross], ca[cross]]).tolist()):
+            if small[s_]:
+                row = nb.setdefault(s_, {})
+                row[d_] = row.get(d_, 0) + 1
+        if nb:
+            for c in sorted(nb, key=lambda c: carea[c]):
+                clab[c] = max(nb[c].items(), key=lambda kv: (kv[1], carea[kv[0]]))[0]
+            for _r in range(k):                              # follow chains of merges to their end
+                nxt = clab[clab]
+                if (nxt == clab).all():
+                    break
+                clab = nxt
+            lab = clab[comp]
+            continue
+        if int((~small).sum()) <= max_parts:
+            lab = comp
+            break
+        thr *= 1.6
+        lab = comp
+    # small shells that touch nothing (a grille's separate wires): join the nearest large region (by centre)
+    comp, k = _components(n, a, b, lab)
+    carea = np.bincount(comp, weights=area, minlength=k)
+    small = carea < thr * total
+    if small.any() and (~small).any():
+        cen = np.empty(n * 3); m.polygons.foreach_get("center", cen); cen = cen.reshape(-1, 3)
+        csum = np.zeros((k, 3)); np.add.at(csum, comp, cen * area[:, None])
+        ccen = csum / np.maximum(carea, 1e-12)[:, None]
+        big = np.nonzero(~small)[0]
+        target = np.arange(k)
+        for c in np.nonzero(small)[0]:
+            target[c] = big[int(np.argmin(((ccen[big] - ccen[c]) ** 2).sum(1)))]
+        lab = target[comp]
+    ids, lab = np.unique(lab, return_inverse=True)
+    k = len(ids)
+    carea = np.bincount(lab, weights=area, minlength=k)
+    order = np.argsort(-carea)
+    remap = np.empty(k, dtype=np.int64); remap[order] = np.arange(k)
+    return remap[lab]
+
+
+def _clean_transferred(m, comp, min_share):
+    """One pass on the full mesh after labels came from the reduced copy: islands under half the smallest part size take the label they
+    border most, or the nearest large part's when they touch nothing."""
+    n = len(m.polygons)
+    ls, lt, area, pid, li = _poly_loops(m)
+    a, b = _face_pairs(m, pid, li)
+    total = max(float(area.sum()), 1e-12)
+    isl, k = _components(n, a, b, comp)
+    iarea = np.bincount(isl, weights=area, minlength=k)
+    ilab = np.zeros(k, dtype=np.int64); ilab[isl] = comp
+    small = iarea < 0.5 * min_share * total
+    if small.any():
+        ia, ib = isl[a], isl[b]
+        cross = ia != ib
+        votes = {}
+        for s_, d_ in zip(np.concatenate([ia[cross], ib[cross]]).tolist(), np.concatenate([ib[cross], ia[cross]]).tolist()):
+            if small[s_] and not small[d_]:
+                row = votes.setdefault(s_, {})
+                row[ilab[d_]] = row.get(ilab[d_], 0) + 1
+        cen = np.empty(n * 3); m.polygons.foreach_get("center", cen); cen = cen.reshape(-1, 3)
+        csum = np.zeros((k, 3)); np.add.at(csum, isl, cen * area[:, None])
+        icen = csum / np.maximum(iarea, 1e-12)[:, None]
+        big = np.nonzero(~small)[0]
+        for c in np.nonzero(small)[0]:
+            if c in votes:
+                ilab[c] = max(votes[c].items(), key=lambda kv: kv[1])[0]
+            elif len(big):
+                ilab[c] = ilab[big[int(np.argmin(((icen[big] - icen[c]) ** 2).sum(1)))]]
+        comp = ilab[isl]
+    ids, comp = np.unique(comp, return_inverse=True)
+    return comp
+
+
+def _sdf_labels(o, size, k):
+    """Faces in k thickness classes: k-means on log shape diameter, faces without a measure take their neighbours', then smoothed."""
+    m = o.data
+    sd = _sdf(o, size)
+    n = len(sd)
+    ls, lt, area, pid, li = _poly_loops(m)
+    a, b = _face_pairs(m, pid, li)
+    for _ in range(50):                                      # fill faces without a measure from their neighbours
+        miss = np.isnan(sd)
+        if not miss.any():
+            break
+        acc = np.zeros(n); cnt = np.zeros(n)
+        ok_b = ~np.isnan(sd[b]); ok_a = ~np.isnan(sd[a])
+        np.add.at(acc, a[ok_b], sd[b][ok_b]); np.add.at(cnt, a[ok_b], 1)
+        np.add.at(acc, b[ok_a], sd[a][ok_a]); np.add.at(cnt, b[ok_a], 1)
+        upd = miss & (cnt > 0)
+        if not upd.any():
+            break
+        sd[upd] = acc[upd] / cnt[upd]
+    sd[np.isnan(sd)] = np.nanmedian(sd) if not np.isnan(sd).all() else size * 0.1
+    x = np.log(np.maximum(sd, size * 1e-4))
+    for _ in range(3):                                       # smooth the measure over neighbours (noise on single faces)
+        acc = x.copy(); cnt = np.ones(n)
+        np.add.at(acc, a, x[b]); np.add.at(cnt, a, 1); np.add.at(acc, b, x[a]); np.add.at(cnt, b, 1)
+        x = acc / cnt
+    qs = np.quantile(x, np.linspace(0.05, 0.95, k))
+    cen = qs.copy()
+    w = area / area.sum()
+    for _ in range(40):                                      # 1-D k-means, area weighted
+        lab = np.abs(x[:, None] - cen[None, :]).argmin(1)
+        new = np.array([np.average(x[lab == i], weights=w[lab == i]) if (lab == i).any() else cen[i] for i in range(k)])
+        if np.allclose(new, cen, atol=1e-5):
+            break
+        cen = new
+    for _ in range(4):                                       # a face surrounded by another class takes it
+        cnt = np.zeros((n, k)); np.add.at(cnt, (a, lab[b]), 1); np.add.at(cnt, (b, lab[a]), 1)
+        best = cnt.argmax(1); deg = np.maximum(cnt.sum(1), 1)
+        lab = np.where((cnt[np.arange(n), best] >= 0.6 * deg) & (best != lab), best, lab)
+    return lab, {"thickness_mm_classes": [round(float(np.exp(c)) * 1000, 2) for c in sorted(cen)]}
+
+
+def _one_object():
+    """All imported meshes joined into one world-space object (materials kept as slots); armatures and empties removed."""
+    objs = meshes()
+    if not objs:
+        raise RuntimeError("the file holds no mesh")
+    for o in objs:
+        w = o.matrix_world.copy(); o.parent = None; o.matrix_world = w
+    for o in [x for x in bpy.context.scene.objects if x.type != "MESH"]:
+        bpy.data.objects.remove(o, do_unlink=True)
+    objs = meshes()
+    _select_only(objs, objs[0])
+    if len(objs) > 1:
+        bpy.ops.object.join()
+    o = bpy.context.view_layer.objects.active
+    _select_only([o], o)
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    return o
+
+
+def _colour_label_map(o, k, res=512):
+    """Colour regions of the mesh's own base-colour texture: k-means (k colours) over the texels its faces use, then every texel of a
+    res x res map gets its nearest colour. None when the mesh has no base-colour image."""
+    img = None
+    for slot in o.material_slots:
+        m = slot.material
+        if not (m and m.use_nodes):
+            continue
+        bsdf = next((n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if bsdf and bsdf.inputs["Base Color"].is_linked:
+            nd = bsdf.inputs["Base Color"].links[0].from_node
+            if nd.type == "TEX_IMAGE" and nd.image and nd.image.size[0] > 0:
+                img = nd.image
+                break
+    if img is None or not o.data.uv_layers:
+        return None, None
+    w, h = img.size
+    px = np.empty(w * h * 4, dtype=np.float32)
+    img.pixels.foreach_get(px)
+    px = px.reshape(h, w, 4)[:, :, :3]
+    ys = (np.arange(res) * h / res).astype(np.int64)
+    xs = (np.arange(res) * w / res).astype(np.int64)
+    small = px[ys][:, xs]                                   # res x res, row 0 = v 0 (Blender pixel order)
+    m = o.data
+    ls, lt, area, pid, li = _poly_loops(m)
+    uv = _loop_uvs(m)
+    ix = np.clip((uv[:, 0] * res).astype(np.int64), 0, res - 1)
+    iy = np.clip((uv[:, 1] * res).astype(np.int64), 0, res - 1)
+    used = small[iy, ix]
+    rng = np.random.default_rng(1)
+    pts = used[rng.choice(len(used), size=min(60000, len(used)), replace=False)] if len(used) else small.reshape(-1, 3)
+    cen = pts[rng.choice(len(pts), size=k, replace=False)].copy()
+    for _ in range(25):                                     # plain k-means in RGB
+        d = ((pts[:, None, :] - cen[None, :, :]) ** 2).sum(-1)
+        lab = d.argmin(1)
+        new = np.array([pts[lab == i].mean(0) if (lab == i).any() else cen[i] for i in range(k)])
+        if np.allclose(new, cen, atol=1e-4):
+            break
+        cen = new
+    flat = small.reshape(-1, 3)
+    labels = np.empty(len(flat), dtype=np.int64)
+    for s in range(0, len(flat), 65536):
+        labels[s:s + 65536] = ((flat[s:s + 65536, None, :] - cen[None, :, :]) ** 2).sum(-1).argmin(1)
+    srgb = [("#%02x%02x%02x" % tuple(int(255 * min(1.0, max(0.0, (c * 12.92 if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055))))
+                                     for c in col)) for col in cen]
+    return labels.reshape(res, res), srgb
+
+
+CAP_MAT = "ge_cap"
+
+
+def _cap_slot(o):
+    """The part's cap material slot (a copy of its own material named ge_cap, so caps render like the part and survive a GLB round trip
+    as their own primitive). Created when missing."""
+    for i, sl in enumerate(o.material_slots):
+        if sl.material and sl.material.name.startswith(CAP_MAT):
+            return i
+    base = o.data.materials[0] if len(o.data.materials) else None
+    cap = bpy.data.materials.get(CAP_MAT) or (base.copy() if base else bpy.data.materials.new(CAP_MAT))
+    cap.name = CAP_MAT
+    o.data.materials.append(cap)
+    return len(o.data.materials) - 1
+
+
+def _tag_caps(o, first_new):
+    """Faces from index first_new on were added by capping: give them the cap material."""
+    m = o.data
+    n = len(m.polygons)
+    if n <= first_new:
+        return 0
+    slot = _cap_slot(o)
+    mi = np.empty(n, dtype=np.int32); m.polygons.foreach_get("material_index", mi)
+    mi[first_new:] = slot
+    m.polygons.foreach_set("material_index", mi); m.update()
+    return n - first_new
+
+
+def _is_cap_face(o, f):
+    sl = o.material_slots[f.material_index].material if f.material_index < len(o.material_slots) else None
+    return bool(sl and sl.name.startswith(CAP_MAT))
+
+
+def _part_measures(pieces, before_area=None):
+    out = []
+    for o in pieces:
+        bm = bmesh.new(); bm.from_mesh(o.data)
+        # a part read back from a GLB is split along its UV seams: measure it welded (a copy; the part itself is not changed)
+        vco = np.array([v.co[:] for v in bm.verts]) if bm.verts else np.zeros((1, 3))
+        bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=max(float(np.linalg.norm(np.ptp(vco, axis=0))) * 1e-7, 1e-9))
+        area = sum(f.calc_area() for f in bm.faces)
+        cap = sum(f.calc_area() for f in bm.faces if _is_cap_face(o, f))
+        out.append({"name": o.name, "faces": len(bm.faces), "area_m2": round(area, 6),
+                    "open_edges": sum(1 for e in bm.edges if len(e.link_faces) == 1),
+                    "non_manifold_edges": sum(1 for e in bm.edges if len(e.link_faces) > 2),
+                    "volume_m3": round(bm.calc_volume(signed=True), 7),
+                    "cap_area_share": round(cap / area, 4) if area else 0.0})
+        out[-1]["closed"] = out[-1]["open_edges"] == 0 and out[-1]["non_manifold_edges"] == 0
+        bm.free()
+    return out
+
+
+def _export_parts(root, pieces, out_dir):
+    os.makedirs(os.path.join(out_dir, "parts"), exist_ok=True)
+    _select_only([root] + pieces, root)
+    bpy.ops.export_scene.gltf(filepath=os.path.join(out_dir, "parts.glb"), export_format="GLB", use_selection=True)
+    for o in pieces:
+        _select_only([o], o)
+        bpy.ops.export_scene.gltf(filepath=os.path.join(out_dir, "parts", f"{o.name}.glb"), export_format="GLB", use_selection=True)
+
+
+# ------------------------------------------------------------------ volumetric parts (Batch 5): necks in the volume, not patches on the skin
+SEG_NECK = {"simple": 0.55, "balanced": 0.72, "detailed": 0.86}   # merge two volumes when their joint is at least this wide (share of the
+                                                                    # thinner one's thickness); higher = only clear necks are kept
+
+
+def _inside_grid(o, size, res):
+    """Occupancy of a res-voxel grid (longest side) by ray parity along x, y and z (majority, so a small hole does not flood a volume)."""
+    from mathutils.bvhtree import BVHTree
+    m = o.data
+    vs = np.array([v.co[:] for v in m.vertices])
+    lo, hi = vs.min(0), vs.max(0)
+    vox = float((hi - lo).max()) / res
+    lo = lo - 1.5 * vox
+    dims = np.ceil((hi - lo) / vox).astype(int) + 2
+    tree = BVHTree.FromPolygons([v.co for v in m.vertices], [tuple(p.vertices) for p in m.polygons])
+    votes = np.zeros(dims, dtype=np.int8)
+    eps = vox * 1e-3
+    for ax in range(3):
+        u, w = [i for i in range(3) if i != ax]
+        dirv = Vector((0.0, 0.0, 0.0)); dirv[ax] = 1.0
+        for i in range(dims[u]):
+            for j in range(dims[w]):
+                p = [0.0, 0.0, 0.0]
+                p[u] = lo[u] + (i + 0.5) * vox; p[w] = lo[w] + (j + 0.5) * vox; p[ax] = lo[ax] - vox
+                start = Vector(p)
+                hits = []
+                for _ in range(64):
+                    loc, _n, _f, _d = tree.ray_cast(start, dirv, float(dims[ax] + 2) * vox)
+                    if loc is None:
+                        break
+                    hits.append(loc[ax])
+                    start = loc + dirv * eps
+                if len(hits) < 2:
+                    continue
+                cells = (np.arange(dims[ax]) + 0.5) * vox + lo[ax]
+                inside = (np.searchsorted(np.array(hits), cells) % 2) == 1
+                idx = [slice(None)] * 3
+                idx[u] = i; idx[w] = j
+                votes[tuple(idx)] += inside.astype(np.int8)
+    return votes >= 2, lo, vox
+
+
+def _shift(a, d, fill):
+    out = np.full_like(a, fill)
+    sl_src = [slice(None)] * 3; sl_dst = [slice(None)] * 3
+    for ax, k in enumerate(d):
+        if k > 0:
+            sl_src[ax] = slice(0, -k); sl_dst[ax] = slice(k, None)
+        elif k < 0:
+            sl_src[ax] = slice(-k, None); sl_dst[ax] = slice(0, k)
+    out[tuple(sl_dst)] = a[tuple(sl_src)]
+    return out
+
+
+N6 = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
+N26 = [(i, j, k) for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1) if (i, j, k) != (0, 0, 0)]
+
+
+def _volume_parts(inside, neck):
+    """Watershed of the distance to the surface: every inside voxel climbs to its local thickness maximum (steepest ascent), each maximum
+    is a volume; two volumes stay apart only where the joint between them is a neck (saddle < neck x the thinner one's own thickness)."""
+    dist = np.zeros(inside.shape, dtype=np.float32)
+    cur = inside.copy()
+    k = 0
+    while cur.any() and k < 400:                       # city-block distance by erosion
+        k += 1
+        dist[cur] = k
+        nxt = cur.copy()
+        for d in N6:
+            nxt &= _shift(cur, d, False)
+        cur = nxt
+    flat = dist.ravel()
+    idx = np.arange(flat.size).reshape(dist.shape)
+    best_v, best_i = dist.copy(), idx.copy()
+    for d in N26:                                      # each voxel points to its highest neighbour (or itself at a maximum)
+        sv = _shift(dist, d, -1.0); si = _shift(idx, d, -1)
+        better = sv > best_v
+        best_v = np.where(better, sv, best_v); best_i = np.where(better, si, best_i)
+    ptr = best_i.ravel()
+    for _ in range(40):                                # pointer jumping to the maximum each voxel climbs to
+        nxt = ptr[ptr]
+        if (nxt == ptr).all():
+            break
+        ptr = nxt
+    lab = np.full(flat.size, -1, dtype=np.int64)
+    ins = inside.ravel()
+    lab[ins] = ptr[ins]
+    # plateaus: maxima next to each other with the same value are one maximum
+    roots, lab_c = np.unique(lab[ins], return_inverse=True)
+    lab[ins] = lab_c
+    L = len(roots)
+    peak = flat[roots]
+    parent = list(range(L))
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    lab3 = lab.reshape(dist.shape)
+    # joints between volumes: for every pair of neighbouring voxels with different labels, the joint value is the smaller distance
+    sad = {}
+    for d in N6[::2]:
+        la, lb = lab3, _shift(lab3, d, -1)
+        da, db = dist, _shift(dist, d, 0.0)
+        msk = (la >= 0) & (lb >= 0) & (la != lb)
+        if not msk.any():
+            continue
+        pa, pb, s = la[msk], lb[msk], np.minimum(da[msk], db[msk])
+        key = np.minimum(pa, pb) * L + np.maximum(pa, pb)
+        order = np.lexsort((-s, key))
+        key, s = key[order], s[order]
+        first = np.r_[True, key[1:] != key[:-1]]
+        for kk, ss in zip(key[first].tolist(), s[first].tolist()):
+            sad[kk] = max(sad.get(kk, 0.0), ss)
+    edges = sorted(((s_ / max(1.0, min(peak[kk // L], peak[kk % L])), kk // L, kk % L, s_) for kk, s_ in sad.items()), reverse=True)
+    pk = {i: float(peak[i]) for i in range(L)}
+    for ratio, a_, b_, s_ in edges:                    # widest joints first: merge unless the joint is a neck
+        ra, rb = find(a_), find(b_)
+        if ra == rb:
+            continue
+        if s_ >= neck * min(pk[ra], pk[rb]) or min(pk[ra], pk[rb]) <= 1.5:
+            parent[rb] = ra
+            pk[ra] = max(pk[ra], pk[rb])
+    comp = np.array([find(i) for i in range(L)], dtype=np.int64)
+    out = np.full(flat.size, -1, dtype=np.int64)
+    out[ins] = comp[lab[ins]]
+    return out.reshape(dist.shape), dist
+
+
+def _volume_face_labels(o, size, level, res=96):
+    """Volume part of every face: the inside voxel half a voxel behind it (or the nearest labelled voxel within 2); faces with no volume
+    behind them (thin sheets: blades, a grille, cloth) get their own label, -1."""
+    m = o.data
+    inside, lo, vox = _inside_grid(o, size, res)
+    if inside.sum() < 50:
+        return None, {"volume": "the mesh encloses no measurable volume at this resolution (an open or very thin mesh)"}
+    vlab, dist = _volume_parts(inside, SEG_NECK.get(level, 0.72))
+    n = len(m.polygons)
+    nor = np.empty(n * 3); m.polygons.foreach_get("normal", nor); nor = nor.reshape(-1, 3)
+    cen = np.empty(n * 3); m.polygons.foreach_get("center", cen); cen = cen.reshape(-1, 3)
+    lab = np.full(n, -1, dtype=np.int64)
+    for depth in (0.6, 1.2, 2.0):
+        miss = lab < 0
+        if not miss.any():
+            break
+        p = cen[miss] - nor[miss] * vox * depth
+        ijk = np.floor((p - lo) / vox).astype(np.int64)
+        ok = (ijk >= 0).all(1) & (ijk < np.array(vlab.shape)).all(1)
+        got = np.full(len(p), -1, dtype=np.int64)
+        got[ok] = vlab[ijk[ok, 0], ijk[ok, 1], ijk[ok, 2]]
+        sub = np.nonzero(miss)[0]
+        lab[sub] = got
+    vols, cnt = np.unique(vlab[vlab >= 0], return_counts=True)
+    return lab, {"grid": list(vlab.shape), "voxel_mm": round(vox * 1000, 2), "volumes": int(len(vols)),
+                 "max_thickness_voxels": float(dist.max()), "thin_faces": int((lab < 0).sum())}
+
+def run_segment(src, out_dir, cfg_path):
+    """Cut a mesh into real, separate parts (pipeline Segment stage). Faces are grouped by the colour regions of the mesh's own texture
+    and by connectivity (segment_parts), on a reduced copy when the mesh is large (labels go back to every face by nearest face); each
+    part becomes its own object; cut openings are capped where the boundary is a simple loop (_cap_cuts: flat caps, so a hidden surface
+    is NOT reconstructed); every part is measured (closed or not, cap share). Writes parts.glb, parts/<name>.glb, parts_front/back.png."""
+    import time
+    t0 = time.time()
+    cfg = json.load(open(cfg_path, encoding="utf-8"))
+    lvl = SEG_LEVELS.get(cfg.get("granularity") or "balanced", SEG_LEVELS["balanced"])
+    os.makedirs(out_dir, exist_ok=True)
+    reset()
+    import_glb(src)
+    o = _one_object()
+    bm = bmesh.new(); bm.from_mesh(o.data)
+    vco = np.array([v.co[:] for v in bm.verts]) if bm.verts else np.zeros((1, 3))
+    size = float(np.linalg.norm(np.ptp(vco, axis=0)))
+    bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=max(size * 1e-7, 1e-8))
+    bm.to_mesh(o.data); bm.free(); o.data.update()
+    m = o.data
+    n = len(m.polygons)
+    _labels_img, colours = _colour_label_map(o, 6)        # the colours are reported (for naming); the parts come from the volume
+    proxy_n = int(cfg.get("proxy_faces") or 40_000)
+    rep = {"mode": "segment", "granularity": cfg.get("granularity") or "balanced", "faces": n, "size_m": round(size, 4),
+           "colour_clusters": colours, "cue": "shape diameter (thickness) + connectivity: parts are volumes cut where the thickness changes"}
+    px = o
+    if n > proxy_n:
+        px = o.copy(); px.data = o.data.copy(); px.name = "seg_proxy"
+        bpy.context.collection.objects.link(px)
+        d = px.modifiers.new("r", "DECIMATE"); d.ratio = proxy_n / n
+        _apply_mod(px, d)
+    level = cfg.get("granularity") or "balanced"
+    lab_p, sinfo = _volume_face_labels(px, size, level, int(cfg.get("grid") or 96))
+    if lab_p is None:                                   # no volume to cut: thickness classes on the surface instead (reported)
+        lab_p, s2 = _sdf_labels(px, size, int(cfg.get("k") or lvl["k"]))
+        sinfo.update(s2)
+        rep["cue"] = "shape diameter on the surface (the mesh encloses no volume to cut)"
+    else:
+        rep["cue"] = "volume watershed: parts are volumes cut at necks; thin sheets (no volume behind them) are their own parts"
+        lab_p = np.where(lab_p < 0, lab_p.max() + 1, lab_p)   # the thin-sheet faces: one more label, split by connectivity below
+    rep.update(sinfo)
+    comp_p = _labels_to_regions(px.data, lab_p, lvl["min_share"], lvl["max_parts"])
+    if px is not o:
+        from mathutils.bvhtree import BVHTree
+        pm = px.data
+        tree = BVHTree.FromPolygons([v.co for v in pm.vertices], [tuple(p.vertices) for p in pm.polygons])
+        cen = np.empty(n * 3); m.polygons.foreach_get("center", cen); cen = cen.reshape(-1, 3)
+        idx = np.fromiter((tree.find_nearest(Vector(c))[2] for c in cen), dtype=np.int64, count=n)
+        comp = comp_p[idx]
+        rep["proxy_faces"] = len(pm.polygons)
+        bpy.data.objects.remove(px, do_unlink=True)
+        ls, lt, area, pid, li = _poly_loops(m)
+        a, b = _face_pairs(m, pid, li)
+        K = int(comp.max()) + 1
+        for _ in range(3):   # the transferred labels: a face surrounded by another part takes it
+            cnt = np.zeros((n, K)); np.add.at(cnt, (a, comp[b]), 1); np.add.at(cnt, (b, comp[a]), 1)
+            best = cnt.argmax(1); deg = np.maximum(cnt.sum(1), 1)
+            comp = np.where((cnt[np.arange(n), best] >= 0.75 * deg) & (best != comp), best, comp)
+        comp = _clean_transferred(m, comp, lvl["min_share"])
+    else:
+        comp = comp_p
+    k = int(comp.max()) + 1
+    ls, lt, area, pid, li = _poly_loops(m)
+    carea = np.bincount(comp, weights=area, minlength=k)
+    order = np.argsort(-carea)
+    remap = np.empty(k, dtype=np.int64); remap[order] = np.arange(k)
+    comp = remap[comp]
+    names = [f"part_{i + 1}" for i in range(k)]
+    total_area = float(area.sum())
+    pieces = split_parts(o, comp, k)
+    before = {}
+    for i, pc in enumerate(pieces):
+        pc.name = names[i]; pc.data.name = names[i]
+        bmx = bmesh.new(); bmx.from_mesh(pc.data); before[pc.name] = sum(f.calc_area() for f in bmx.faces); bmx.free()
+    nfaces = {pc.name: len(pc.data.polygons) for pc in pieces}
+    caps = _cap_cuts(pieces) if cfg.get("cap", True) else {}
+    for pc in pieces:
+        _tag_caps(pc, nfaces[pc.name])
+    info = [{"label_name": names[i]} for i in range(len(pieces))]
+    root = build_hierarchy("parts", pieces, info, [pc.name for pc in pieces])
+    rep["parts"] = _part_measures(pieces)
+    for p in rep["parts"]:
+        p["caps"] = caps.get(p["name"])
+        p["area_share"] = round(before.get(p["name"], 0) / total_area, 4) if total_area else 0.0
+    rep["surface_area_m2"] = {"input": round(total_area, 6), "parts_without_caps": round(sum(before.values()), 6)}
+    try:
+        rep["sheet"] = render_parts_sheet(pieces, out_dir)
+    except Exception as e:  # noqa
+        warnings.append(f"parts sheet not rendered: {e}")
+    _export_parts(root, pieces, out_dir)
+    rep["seconds"] = round(time.time() - t0, 1)
+    rep["warnings"] = warnings
+    emit(rep)
+
+
+def run_parts_edit(src, out_dir, ops_path):
+    """Edit a parts file (pipeline): ops [{"op": "rename", "part", "name"} | {"op": "merge", "parts": [...], "name"} | {"op": "delete",
+    "part"} | {"op": "cap", "part"} | {"op": "split_loose", "part"}]. Merge welds the parts and removes the caps that faced each other at
+    their cut, so the surface between them is the original one again. Writes the same files as run_segment."""
+    import time
+    t0 = time.time()
+    ops = json.load(open(ops_path, encoding="utf-8")).get("ops") or []
+    os.makedirs(out_dir, exist_ok=True)
+    reset()
+    import_glb(src)
+    for x in [x for x in bpy.context.scene.objects if x.type != "MESH"]:
+        bpy.data.objects.remove(x, do_unlink=True)
+    for x in meshes():
+        w = x.matrix_world.copy(); x.parent = None; x.matrix_world = w
+    done = []
+
+    def part(nm):
+        ob = bpy.data.objects.get(nm)
+        if ob is None or ob.type != "MESH":
+            raise RuntimeError(f"no part named {nm}")
+        return ob
+    for op in ops:
+        kind = op.get("op")
+        if kind == "rename":
+            ob = part(op["part"])
+            new = slug(op.get("name") or "", "part")
+            if bpy.data.objects.get(new) and bpy.data.objects.get(new) is not ob:
+                raise RuntimeError(f"a part is already named {new}")
+            ob.name = new; ob.data.name = new
+            done.append(f"renamed {op['part']} to {new}")
+        elif kind == "delete":
+            ob = part(op["part"])
+            bpy.data.objects.remove(ob, do_unlink=True)
+            done.append(f"deleted {op['part']}")
+        elif kind == "merge":
+            obs = [part(p) for p in op.get("parts") or []]
+            if len(obs) < 2:
+                raise RuntimeError("merge needs at least two parts")
+            _select_only(obs, obs[0])
+            bpy.ops.object.join()
+            ob = bpy.context.view_layer.objects.active
+            bm = bmesh.new(); bm.from_mesh(ob.data)
+            vco = np.array([v.co[:] for v in bm.verts])
+            bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=max(float(np.linalg.norm(np.ptp(vco, axis=0))) * 1e-6, 1e-8))
+            # the caps on the cut between the merged parts: connected cap regions whose whole rim is now shared with the other part
+            # (non-manifold after the weld). Removing both caps makes the original surface continuous again; caps on other cuts stay.
+            capf = {f for f in bm.faces if _is_cap_face(ob, f)}
+            gone, seen = [], set()
+            for f0 in capf:
+                if f0 in seen:
+                    continue
+                reg, st = [], [f0]
+                seen.add(f0)
+                while st:
+                    f = st.pop(); reg.append(f)
+                    for e in f.edges:
+                        for g in e.link_faces:
+                            if g in capf and g not in seen:
+                                seen.add(g); st.append(g)
+                rs = set(reg)
+                rim = [e for f in reg for e in f.edges if sum(1 for g in e.link_faces if g in rs) == 1]
+                if rim and all(len(e.link_faces) > 2 for e in rim):
+                    gone += reg
+            bmesh.ops.delete(bm, geom=gone, context="FACES")
+            bm.to_mesh(ob.data); bm.free(); ob.data.update()
+            new = slug(op.get("name") or obs[0].name, "part")
+            ob.name = new; ob.data.name = new
+            done.append(f"merged {', '.join(op['parts'])} into {new} ({len(gone)} cap faces between them removed)")
+        elif kind == "cap":
+            ob = part(op["part"])
+            n0 = len(ob.data.polygons)
+            r = _cap_cuts([ob])
+            _tag_caps(ob, n0)
+            done.append(f"capped {op['part']}: {r.get(ob.name)}")
+        elif kind == "split_loose":
+            ob = part(op["part"])
+            base = ob.name
+            _select_only([ob], ob)
+            bpy.ops.object.mode_set(mode="EDIT"); bpy.ops.mesh.select_all(action="SELECT")
+            bpy.ops.mesh.separate(type="LOOSE"); bpy.ops.object.mode_set(mode="OBJECT")
+            new = [x for x in meshes() if x.name == base or x.name.startswith(base + ".")]
+            for i, x in enumerate(sorted(new, key=lambda x: -len(x.data.polygons))):
+                x.name = f"{base}_{i + 1}"; x.data.name = x.name
+            done.append(f"split {base} into {len(new)} loose pieces")
+        else:
+            raise RuntimeError(f"unknown parts operation {kind}")
+    pieces = sorted(meshes(), key=lambda x: -len(x.data.polygons))
+    before = {}
+    for pc in pieces:
+        bmx = bmesh.new(); bmx.from_mesh(pc.data); before[pc.name] = sum(f.calc_area() for f in bmx.faces); bmx.free()
+    root = build_hierarchy("parts", pieces, [{"label_name": pc.name} for pc in pieces], [pc.name for pc in pieces])
+    rep = {"mode": "parts_edit", "applied": done, "parts": _part_measures(pieces)}
+    try:
+        rep["sheet"] = render_parts_sheet(pieces, out_dir)
+    except Exception as e:  # noqa
+        warnings.append(f"parts sheet not rendered: {e}")
+    _export_parts(root, pieces, out_dir)
+    rep["seconds"] = round(time.time() - t0, 1)
+    rep["warnings"] = warnings
+    emit(rep)
+
 try:
     if mode == "process":
         run_process(argv[1], argv[2])
@@ -4079,6 +4731,10 @@ try:
         run_assemble(argv[1], argv[2])
     elif mode == "carve":
         run_carve(argv[1], argv[2], argv[3])
+    elif mode == "segment":
+        run_segment(argv[1], argv[2], argv[3])
+    elif mode == "parts_edit":
+        run_parts_edit(argv[1], argv[2], argv[3])
     elif mode == "silhouettes":
         run_silhouettes(argv[1], argv[2], int(argv[3]) if len(argv) > 3 else 512, float(argv[4]) if len(argv) > 4 else 0.0,
                         int(argv[5]) if len(argv) > 5 else 0)

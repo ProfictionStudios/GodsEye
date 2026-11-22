@@ -1,5 +1,26 @@
 # Progress: 3D Asset Pipeline
 
+## Batch 5: segmentation into volumes, part editing (22 Nov 2026)
+
+**Done**
+- **Segment stage:**
+  - volume watershed: parts are volumes cut at necks, and thin sheets are their own parts;
+  - simple, balanced and detailed levels;
+  - flat caps tagged as `ge_cap`;
+  - per-part measures: closed or open, cap share;
+  - Demon names the parts.
+- **Part editing as new versions:** rename, merge (removes the caps between the merged parts), delete, cap, split loose pieces.
+- **UI parts panel:** 3D select, hide and isolate; a parts table with measured states; edits; a GLB per part.
+- **Measurement fixes found on the way:**
+  - the assembly inspection no longer welds across parts (that had invented 955 non-manifold edges);
+  - pieces are renumbered when several objects are inspected;
+  - per-part counts weld each part's own UV seams first.
+- **Tried and dropped, with measurements:** texture-colour regions and surface-thickness classes. Both cut the skin into patches (15 "parts" on a plain pillar, caps about 50%).
+
+**Verified:** see [GODSEYE_TEST_RESULTS.md](GODSEYE_TEST_RESULTS.md), Batch 5.
+
+**Next:** Batch 6, the Retopo and UV stages as their own versions, with silhouette, thin-feature, overlap and stretch checks.
+
 ## Batch 4: inspection report, repair, rollback, restore, gate (22 Nov 2026)
 
 **Done**

@@ -55,9 +55,12 @@ class Provider:
     def available(self) -> dict:
         return {"ok": True, "reason": ""}
 
+    editor = False      # True: used by an edit endpoint on a version, never offered as the stage's provider
+
     def describe(self) -> dict:
         a = self.available()
-        return {"key": self.key, "stage": self.stage, "title": self.title, "local": self.local, "available": a["ok"], "reason": a["reason"]}
+        return {"key": self.key, "stage": self.stage, "title": self.title, "local": self.local, "available": a["ok"], "reason": a["reason"],
+                "editor": self.editor}
 
     async def run(self, ctx: RunContext) -> Result:
         raise NotImplementedError
@@ -341,6 +344,185 @@ class LocalRepair(Provider):
                                               f"{(rep.get('deviation_mm') or {}).get('p95')} mm.")])
 
 
+# ------------------------------------------------------------------ segmentation and part editing
+def _parts_files(d: Path) -> list[dict]:
+    files = [{"src": str(d / "parts.glb"), "role": "mesh", "name": "parts.glb"}]
+    for f, role in (("parts_sheet.png", "preview"), ("parts_front.png", "sheet_front"), ("parts_back.png", "sheet_back")):
+        if (d / f).is_file():
+            files.append({"src": str(d / f), "role": role, "name": f})
+    for p in sorted((d / "parts").glob("*.glb")):
+        files.append({"src": str(p), "role": f"part:{p.stem}", "name": f"part_{p.name}"})
+    return files
+
+
+async def name_parts(d: Path, rep: dict, ref_picture: Path | None, what: str) -> dict:
+    """Demon names the numbered parts from the colour sheet (front and back) and the reference picture. Best effort: {} when the vision
+    model is not available. Names never change geometry; they are written by a rename pass."""
+    import base64
+    import io
+    import json as _json
+
+    import httpx
+
+    from .. import config as C, jobs, routing
+    parts = rep.get("parts") or []
+    if len(parts) < 2:
+        return {"names": {parts[0]["name"]: "body"} if parts else {}, "model": "single part"}
+    sheet = jobs.parts_sheet_image(d, rep.get("sheet"))
+    if sheet is None:
+        return {}
+    sheet.save(d / "parts_sheet.png")
+    try:
+        model = await routing.pick_name("vision")
+        await routing.make_room(model)
+    except Exception as e:  # noqa
+        return {"skipped": str(e)}
+    imgs = []
+    from PIL import Image
+    for im in ([Image.open(ref_picture)] if ref_picture and ref_picture.is_file() else []) + [sheet]:
+        im = im.convert("RGB")
+        im.thumbnail((900, 900))
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=90)
+        imgs.append(base64.b64encode(buf.getvalue()).decode())
+    cols = (rep.get("sheet") or {}).get("colours", [])
+    legend = ", ".join(f"{i + 1} = {cols[i] if i < len(cols) else '?'}" for i in range(len(parts)))
+    q = (("Image 1 is the reference picture of " if len(imgs) > 1 else "") + (what or "an object") + ". "
+         + ("Image 2" if len(imgs) > 1 else "This image") + " shows its 3D model (front left, back right) cut into parts, each painted one "
+         f"flat colour and marked with its number: {legend}. Name every numbered part the way a game artist names it in a scene hierarchy "
+         "(1 to 3 words: 'base', 'motor housing', 'front guard', 'left handle'). Reply ONLY JSON like {\"parts\": {\"1\": \"base\", \"2\": \"lid\"}}.")
+    try:
+        async with httpx.AsyncClient(timeout=300) as c:
+            r = await c.post(f"{C.OLLAMA_URL}/api/chat", json={"model": model, "stream": False, "think": False, "format": "json", "keep_alive": "5m",
+                                                               "options": {"temperature": 0, "num_ctx": await routing.reuse_ctx(model, 8192)},
+                                                               "messages": [{"role": "user", "content": q, "images": imgs}]})
+        got = _json.loads(r.json()["message"]["content"]).get("parts") or {}
+    except Exception as e:  # noqa
+        return {"skipped": f"{type(e).__name__}: {e}"}
+    names = {}
+    for k, v in got.items():
+        try:
+            i = int(k) - 1
+        except (TypeError, ValueError):
+            continue
+        if 0 <= i < len(parts) and isinstance(v, str) and v.strip():
+            names[parts[i]["name"]] = v.strip()[:40]
+    return {"names": names, "model": model}
+
+
+def _rename_ops(names: dict) -> list[dict]:
+    """Rename ops that give each part its name; parts named alike get _2, _3 (a scene needs unique names)."""
+    import re
+    seen, ops = {}, []
+    for part, nm in names.items():
+        base = re.sub(r"[^a-z0-9]+", "_", nm.lower()).strip("_")[:40] or "part"
+        seen[base] = seen.get(base, 0) + 1
+        ops.append({"op": "rename", "part": part, "name": base if seen[base] == 1 else f"{base}_{seen[base]}"})
+    # two-step so a new name never collides with an old one still in the file (part_2 -> lid, lid -> ...)
+    return [{"op": "rename", "part": o["part"], "name": f"tmp_{i}"} for i, o in enumerate(ops)] + \
+           [{"op": "rename", "part": f"tmp_{i}", "name": o["name"]} for i, o in enumerate(ops)]
+
+
+class LocalSegment(Provider):
+    """Cuts the approved mesh into volumes at its necks (backend/blender/process.py run_segment: a voxel watershed of the distance to the
+    surface), so each part is a volume, not a patch of skin; thin sheets are their own parts; cut openings are capped flat (a hidden
+    surface is not reconstructed) and every part is measured. Demon then names the parts from a numbered colour sheet.
+    settings: granularity = simple | balanced | detailed."""
+    key, stage, title = "blender_segment", "segment", "3D Engine volume segmentation (deterministic), names by Demon"
+
+    def available(self) -> dict:
+        from ..services import find_blender
+        return {"ok": bool(find_blender()), "reason": "" if find_blender() else "3D Engine (Blender) is not installed"}
+
+    async def run(self, ctx: RunContext) -> Result:
+        import asyncio
+        import json as _json
+
+        from .. import blender
+        v = ctx.inputs[0]
+        mesh = store.file_path(v, "mesh")
+        gran = ctx.settings.get("granularity", "balanced")
+        if gran not in ("simple", "balanced", "detailed"):
+            raise ValueError("granularity must be simple, balanced or detailed")
+        d = Path(tempfile.mkdtemp(prefix="ge_seg_"))
+        cfg = d / "cfg.json"
+        cfg.write_text(_json.dumps({"granularity": gran}), encoding="utf-8")
+        rep = await asyncio.to_thread(blender._run, ["segment", str(mesh), str(d / "a"), str(cfg)], 1800)
+        ref = store.current(ctx.project["id"], "reference")
+        pic = store.file_path(ref, "picture") if ref else None
+        nm = await name_parts(d / "a", rep, pic, f"{ctx.project['name']} ({ctx.spec.get('category') or 'object'})")
+        out_dir, applied = d / "a", None
+        if nm.get("names"):
+            ops_list = _rename_ops(nm["names"])
+            half = len(ops_list) // 2
+            final_of = {ops_list[i]["part"]: ops_list[half + i]["name"] for i in range(half)}   # part_3 -> "motor_housing"
+            ops = d / "ops.json"
+            ops.write_text(_json.dumps({"ops": ops_list}), encoding="utf-8")
+            r2 = await asyncio.to_thread(blender._run, ["parts_edit", str(d / "a" / "parts.glb"), str(d / "b"), str(ops)], 900)
+            import shutil
+            if (d / "a" / "parts_sheet.png").is_file():
+                shutil.copyfile(d / "a" / "parts_sheet.png", d / "b" / "parts_sheet.png")
+            out_dir, applied = d / "b", r2
+            final = {p["name"]: p for p in r2["parts"]}
+            for p in rep["parts"]:                       # keep the cut's measures (cap share, area share) under the new names
+                new = final_of.get(p["name"], p["name"])
+                p["name"] = new
+                p.update({k: final.get(new, {}).get(k, p.get(k)) for k in ("faces", "open_edges", "non_manifold_edges", "closed", "volume_m3")})
+        seg = {k: rep.get(k) for k in ("granularity", "cue", "faces", "size_m", "grid", "voxel_mm", "volumes", "thin_faces", "surface_area_m2",
+                                      "colour_clusters", "seconds", "warnings")}
+        seg["parts"] = rep["parts"]
+        summary = (f"{len(rep['parts'])} part(s) at {gran} detail by {rep.get('cue')}: "
+                   + ", ".join(f"{p['name']} ({p['area_share']:.0%}, {'closed' if p['closed'] else 'open'}"
+                               + (f", cap {p['cap_area_share']:.0%}" if p.get("cap_area_share") else "") + ")" for p in rep["parts"][:12])
+                   + (f". Names by {nm.get('model')}." if nm.get("names") else f". Not named ({nm.get('skipped') or 'no vision model'}).")
+                   + " Caps are flat: a surface hidden under another part is not reconstructed.")
+        return Result(outputs=[Output("parts", _parts_files(out_dir), model="3D Engine volume segmentation",
+                                      settings={"granularity": gran, "segment": seg, "names": nm.get("names") or {}, "named_by": nm.get("model"),
+                                                "rename": bool(applied)},
+                                      parent_id=v["id"], summary=summary)])
+
+
+class LocalPartsEdit(Provider):
+    """Edits a parts version into a new one: rename, merge (the caps between merged parts are removed), delete, cap, split_loose.
+    Used by POST /api/pipeline/versions/{vid}/parts-edit; not offered as a segmentation provider."""
+    key, stage, title, editor = "blender_parts_edit", "segment", "3D Engine part editing", True
+
+    async def run(self, ctx: RunContext) -> Result:
+        import asyncio
+        import json as _json
+
+        from .. import blender
+        v = ctx.inputs[0]
+        if v["kind"] != "parts":
+            raise ValueError("part editing needs a parts version")
+        ops = ctx.settings.get("ops") or []
+        if not ops:
+            raise ValueError("no part operations given")
+        d = Path(tempfile.mkdtemp(prefix="ge_pe_"))
+        (d / "ops.json").write_text(_json.dumps({"ops": ops}), encoding="utf-8")
+        r = await asyncio.to_thread(blender._run, ["parts_edit", str(store.file_path(v, "mesh")), str(d / "o"), str(d / "ops.json")], 900)
+        from .. import jobs
+        sheet = jobs.parts_sheet_image(d / "o", r.get("sheet"))
+        if sheet is not None:
+            sheet.save(d / "o" / "parts_sheet.png")
+        import re
+        old = {p["name"]: p for p in ((v.get("settings") or {}).get("segment") or {}).get("parts") or []}
+        for o in ops:                                    # carry each part's surface share across renames and merges
+            if o.get("op") == "rename" and o.get("part") in old:
+                old[re.sub(r"[^a-z0-9]+", "_", str(o.get("name") or "").lower()).strip("_") or "part"] = old[o["part"]]
+            if o.get("op") == "merge":
+                nm = re.sub(r"[^a-z0-9]+", "_", str(o.get("name") or (o.get("parts") or [""])[0]).lower()).strip("_") or "part"
+                old[nm] = {"area_share": round(sum((old.get(x) or {}).get("area_share") or 0 for x in o.get("parts") or []), 4)}
+        for p in r["parts"]:
+            if p["name"] in old:
+                p["area_share"] = old[p["name"]].get("area_share")
+        seg = {**((v.get("settings") or {}).get("segment") or {}), "parts": r["parts"]}
+        return Result(outputs=[Output("parts", _parts_files(d / "o"), model="3D Engine part editing",
+                                      settings={"granularity": (v.get("settings") or {}).get("granularity"), "segment": seg, "ops": ops,
+                                                "applied": r.get("applied")},
+                                      parent_id=v["id"], summary=f"Edited parts v{v['number']}: " + "; ".join(r.get("applied") or []) + ".")])
+
+
 # ------------------------------------------------------------------ inspection
 class BlenderInspect(Provider):
     """Measures the input mesh (backend/blender/inspect_mesh.py); the result is a validation of that version, not a new version."""
@@ -360,7 +542,7 @@ class BlenderInspect(Provider):
 
 REGISTRY: dict[str, list[Provider]] = {k: [] for k in STAGES}
 for _p in (LocalReference(), LocalHDMesh(), TripoMesh("hd_mesh", "v3.1-20260211"), TripoMesh("prod_mesh", "P2-20260801"), BlenderInspect(),
-           LocalRepair(), LibraryImport()):
+           LocalRepair(), LibraryImport(), LocalSegment(), LocalPartsEdit()):
     REGISTRY[_p.stage].append(_p)
 for _k, _lst in REGISTRY.items():
     if not _lst:
