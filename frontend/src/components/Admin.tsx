@@ -121,6 +121,24 @@ export function ModelsContent({ demon = true, media = true }: { demon?: boolean;
   );
 }
 
+// Settings > Motion Models: one card per job, the exact model or tool doing it, where it runs, what it does and does not do.
+function MotionModels() {
+  const [cats, setCats] = useState<any[] | null>(null);
+  useEffect(() => { fetch("/api/mocap/models").then((r) => r.json()).then((r) => setCats(r.categories)).catch(() => setCats([])); }, []);
+  if (!cats) return <Card title="Motion models"><Loader2 size={14} className="animate-spin" /></Card>;
+  return (<>{cats.map((c) => (
+    <Card key={c.id} title={c.title}>
+      {c.models.map((m: any) => (
+        <div key={m.name} className="border-t border-line py-2 text-[12px] first:border-t-0">
+          <div className="flex items-center justify-between gap-2"><span className="text-[13px] text-ink">{m.name}</span>
+            <span className={m.installed ? "text-ok" : "text-warn"}>{m.installed ? "installed" : "not installed: Settings > Dependencies"}</span></div>
+          <div className="text-faint">{m.version ?? ""} · {m.licence} · runs {m.runs}</div>
+          <div className="text-mute">Does: {m.does}</div>
+          <div className="text-faint">Does not: {m.does_not}</div>
+        </div>))}
+    </Card>))}</>);
+}
+
 export function ModelsPage() {
   return <Shell icon={Boxes} title="Models"><ModelsContent /></Shell>;
 }
@@ -130,7 +148,9 @@ function ActiveSummary({ go }: { go: (t: Tab) => void }) {
   const { status } = useApp();
   const [a, setA] = useState<AgentsState | null>(null);
   const [m, setM] = useState<Models3DState | null>(null);
-  useEffect(() => { aim.agents().then(setA).catch(() => {}); aim.models3d().then(setM).catch(() => {}); }, []);
+  const [mo, setMo] = useState<any>(null);
+  useEffect(() => { aim.agents().then(setA).catch(() => {}); aim.models3d().then(setM).catch(() => {});
+    fetch("/api/mocap/models").then((r) => r.json()).then((r) => setMo(Object.fromEntries(r.categories.map((c: any) => [c.id, c.models])))).catch(() => {}); }, []);
   const act = a?.providers.find((p) => p.active);
   const name = (id?: string) => m?.models.find((x) => x.id === id)?.name ?? id ?? "…";
   const row = (k: string, v: React.ReactNode, t: Tab) => (
@@ -142,6 +162,8 @@ function ActiveSummary({ go }: { go: (t: Tab) => void }) {
       {row("3D from several views", name(m?.defaults.multi), "3D Generation Models")}
       {row("Textures and PBR", "model texture + 3D Engine bake", "3D Generation Models")}
       {row("Installed 3D models", m ? `${m.models.filter((x) => x.installed).length} of ${m.models.length} known` : "…", "3D Generation Models")}
+      {row("Motion capture", mo ? (mo.capture.find((x: any) => x.installed)?.name ?? "MediaPipe Pose not downloaded") : "…", "Motion Models")}
+      {row("Text to motion", mo ? (mo.text[0]?.installed ? "MoMask (local)" : "MoMask not installed") : "…", "Motion Models")}
       {row("Connections", `Demon ${status?.ollama.state ?? "…"} · Davency ${status?.comfyui.state ?? "…"} · 3D Engine ${status?.blender.state ?? "…"}`, "API Connections")}
     </Card>
   );
@@ -273,7 +295,7 @@ function MemoryCard() {
   );
 }
 
-const TABS = ["General", "Dependencies", "Model Registry", "AI Agent Manager", "3D Generation Models", "Image Generation Models", "Local Model Storage", "GPU and VRAM",
+const TABS = ["General", "Dependencies", "Model Registry", "AI Agent Manager", "3D Generation Models", "Motion Models", "Image Generation Models", "Local Model Storage", "GPU and VRAM",
   "Blender Integration", "API Connections", "Context and Memory", "Agent Memory", "Agent Skills", "Automatic AI Routing"] as const;
 type Tab = (typeof TABS)[number];
 
@@ -332,6 +354,7 @@ export function SettingsPage() {
         {tab === "Agent Skills" && <AgentSkills />}
         {tab === "AI Agent Manager" && <AgentManager />}
             {tab === "3D Generation Models" && (<><Models3DManager /><Benchmark3D /></>)}
+            {tab === "Motion Models" && <MotionModels />}
             {tab === "Image Generation Models" && <ModelsContent demon={false} />}
             {tab === "Local Model Storage" && (<><StorageCard /><ModelsContent media={false} /></>)}
             {tab === "GPU and VRAM" && (<><GpuPanel /><MaxCard /><PerformanceCard /></>)}

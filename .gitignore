@@ -20,3 +20,5 @@ agents/sandbox/
 workflows/_run_*.json
 *.log
 *.part
+
+frontend/public/mediapipe-wasm/

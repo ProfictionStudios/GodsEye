@@ -5,10 +5,12 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "node scripts/copy-mediapipe.mjs && tsc --noEmit && vite build",
+    "postinstall": "node scripts/copy-mediapipe.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "1.2.2",
     "highlight.js": "^11.11.1",
     "lucide-react": "^1.74.0",
     "react": "^19.3.1",

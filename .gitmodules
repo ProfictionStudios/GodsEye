@@ -1,0 +1,4 @@
+[submodule "vendor/mesh2motion-app"]
+	path = vendor/mesh2motion-app
+	url = https://github.com/Mesh2Motion/mesh2motion-app.git
+	ignore = untracked

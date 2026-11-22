@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Box, ChevronDown, ChevronRight, Film, FolderInput, FolderOpen, FolderPlus, ListChecks, Loader2, MessageSquarePlus, PanelLeftClose, PanelLeftOpen,
-  Pencil, RefreshCw, Search, Settings, Trash2, Image as ImageIcon, Activity, Code2, Plug, Layers, Bot, Plus, PenTool,
+  Pencil, RefreshCw, Search, Settings, Trash2, Image as ImageIcon, Activity, Code2, Plug, Layers, Bot, Plus, PenTool, PersonStanding, Radio,
 } from "lucide-react";
 import { api, type Service } from "../api";
 import { useApp, type Page } from "../store";
@@ -19,6 +19,8 @@ const NAV: { id: Page; label: string; icon: any; group: string }[] = [
   { id: "3d", label: "3D models", icon: Box, group: "Studio" },
   { id: "refstudio", label: "3D Reference Studio", icon: Layers, group: "Studio" },
   { id: "cad", label: "CAD", icon: PenTool, group: "Studio" },
+  { id: "m2m", label: "Mesh2Motion", icon: PersonStanding, group: "Studio" },
+  { id: "mocap", label: "RGB Mocap", icon: Radio, group: "Studio" },
   { id: "tasks", label: "Tasks", icon: ListChecks, group: "System" },
   { id: "integrations", label: "Integrations", icon: Plug, group: "System" },
 ];

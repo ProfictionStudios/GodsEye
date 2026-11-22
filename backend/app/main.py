@@ -52,6 +52,8 @@ from .core import api as _core_api   # noqa: E402  AI core: providers, model reg
 app.include_router(_core_api.router)
 from .cad import api as _cad_api   # noqa: E402  CAD Studio: FreeCAD/OCCT geometry, validation, STEP/STL/FBX (/api/cad/*)
 app.include_router(_cad_api.router)
+from .anim import api as _anim_api   # noqa: E402  Mesh2Motion Studio + RGB Mocap: shared characters, local Mesh2Motion
+app.include_router(_anim_api.router)
 app.add_middleware(CORSMiddleware, allow_origins=sorted(C.ALLOWED_ORIGINS), allow_methods=["*"], allow_headers=["*"])
 
 

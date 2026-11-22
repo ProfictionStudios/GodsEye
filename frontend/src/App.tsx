@@ -8,6 +8,8 @@ import TaskManager from "./components/TaskManager";
 import CodePage from "./components/CodePage";
 import AgentPage from "./components/AgentPage";
 import CadStudio from "./components/CadStudio";
+import Mesh2MotionStudio from "./components/Mesh2MotionStudio";
+import RgbMocapStudio from "./components/RgbMocapStudio";
 import Integrations from "./components/Integrations";
 import RefStudio from "./components/RefStudio";
 import RightPanel from "./components/RightPanel";
@@ -31,6 +33,8 @@ export default function App() {
         <Keep page={page} on="chat"><ChatView /></Keep>
         <Keep page={page} on="agents"><AgentPage /></Keep>
         <Keep page={page} on="cad"><CadStudio /></Keep>
+        <Keep page={page} on="m2m"><Mesh2MotionStudio /></Keep>
+        <Keep page={page} on="mocap"><RgbMocapStudio /></Keep>
         <Keep page={page} on="code"><CodePage /></Keep>
         <Keep page={page} on="image"><ImageStudio /></Keep>
         <Keep page={page} on="video"><VideoStudio /></Keep>

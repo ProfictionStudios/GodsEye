@@ -81,6 +81,35 @@ def d_unityhub():
     return {"installed": Path(p).is_file(), "path": p if Path(p).is_file() else None}
 
 
+def d_m2m():
+    dist = C.ROOT / "vendor" / "mesh2motion-app" / "dist" / "create.html"
+    return {"installed": dist.is_file(), "path": str(dist.parent) if dist.is_file() else None}
+
+
+MP_DIR = C.DATA_ROOT / "models" / "mediapipe"
+MP_FILES = [(f"https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_{v}/float16/latest/pose_landmarker_{v}.task",
+             f"pose_landmarker_{v}.task") for v in ("heavy", "full", "lite")]
+
+
+def d_mediapipe():
+    have = [n for _, n in MP_FILES if (MP_DIR / n).is_file()]
+    return {"installed": len(have) == len(MP_FILES), "path": str(MP_DIR) if have else None, "version": ", ".join(h.split("_")[-1][:-5] for h in have) or None}
+
+
+def d_pip(mod):
+    def f():
+        import importlib.util
+        s = importlib.util.find_spec(mod)
+        return {"installed": bool(s), "path": str(Path(s.origin).parent) if s and s.origin else None}
+    return f
+
+
+def d_momask():
+    from .anim import momask
+    s = momask.status()
+    return {"installed": s["installed"], "path": s["dir"] if s["code"] else None, "partial": s["code"] and not s["installed"]}
+
+
 def d_npm_global(pkg, agent_id=None):
     def f():
         if agent_id:   # the same detection the agent bridge uses (Codex can also come with its desktop app, not npm)
@@ -107,6 +136,21 @@ TOOLS = [
      "url": "https://github.com/FreeCAD/FreeCAD/releases/download/1.1.4/FreeCAD_1.1.4-Windows-x86_64-py311.7z"},
     {"id": "unityhub", "name": "Unity Hub", "group": "3D tools", "why": "Install Unity editors; God's Eye checks Unity exports in throwaway projects.", "size": "about 150 MB",
      "license": "Unity terms", "page": "https://unity.com/download", "method": "winget", "winget": "Unity.UnityHub", "detect": d_unityhub},
+    {"id": "mesh2motion", "name": "Mesh2Motion (local build)", "group": "Animation & motion capture",
+     "why": "Mesh2Motion Studio: skeleton fitting, skin weights, CC0 animation library, retargeting. Built from its source, served by God's Eye.",
+     "size": "about 250 MB (npm packages)", "license": "MIT (code), CC0 (animations)", "page": "https://github.com/Mesh2Motion/mesh2motion-app",
+     "method": "mesh2motion", "detect": d_m2m},
+    {"id": "mediapipe_pose", "name": "MediaPipe Pose Landmarker models", "group": "Animation & motion capture",
+     "why": "RGB Mocap: finds 33 body landmarks per frame (2D and 3D) in videos and the webcam, on the GPU in the browser.",
+     "size": "about 45 MB (heavy, full, lite)", "license": "Apache-2.0", "page": "https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker",
+     "method": "files", "files": [(u, str(MP_DIR / n)) for u, n in MP_FILES], "detect": d_mediapipe},
+    {"id": "opencv", "name": "OpenCV + NumPy (backend)", "group": "Animation & motion capture",
+     "why": "RGB Mocap: checkerboard calibration and triangulation for several cameras; converts AVI / MOV videos the browser cannot play (FFmpeg).", "size": "about 90 MB", "license": "Apache-2.0 / BSD",
+     "page": "https://pypi.org/project/opencv-python-headless/", "method": "pip", "pip": ["numpy", "opencv-python-headless", "imageio-ffmpeg"], "detect": d_pip("cv2")},
+    {"id": "momask", "name": "MoMask text-to-motion", "group": "Animation & motion capture",
+     "why": "Prompt to Motion: generates and refines 3D human motion from text, locally on the GPU. Own Python environment on D:.",
+     "size": "about 1.5 GB models + 4 GB Python packages", "license": "MIT (code); trained on HumanML3D (research data)",
+     "page": "https://github.com/EricGuo5513/momask-codes", "method": "momask", "detect": d_momask},
     {"id": "python", "name": "Python 3.13", "group": "Developer tools", "why": "Runs the God's Eye backend.", "size": "about 30 MB", "license": "PSF",
      "page": "https://www.python.org/downloads/", "method": "winget", "winget": "Python.Python.3.13", "detect": d_cmd("python")},
     {"id": "nodejs", "name": "Node.js LTS", "group": "Developer tools", "why": "Builds the web interface; runs the AI coding CLIs.", "size": "about 30 MB", "license": "MIT",
@@ -270,6 +314,44 @@ async def _install_tool(job: dict, t: dict):
         if unpacked and not (base / "FreeCAD").exists():
             unpacked.rename(base / "FreeCAD")
         C.save_settings({"core": {**(C.get_settings().get("core") or {}), "freecad": str(base / "FreeCAD" / "bin" / "FreeCADCmd.exe")}})
+    elif m == "files":
+        for i, (url, dest) in enumerate(t["files"]):
+            if Path(dest).is_file():
+                job["log"].append(f"have {Path(dest).name}")
+                continue
+            job["log"].append(f"({i + 1}/{len(t['files'])}) {url}")
+            await _download(job, url, Path(dest))
+    elif m == "pip":
+        import sys
+        uv = _which("uv") or next((str(p) for p in (Path.home() / ".local/bin/uv.exe",) if p.is_file()), None)
+        if uv:   # the backend's environment is made with uv (no pip inside)
+            rc = await _proc(job, [uv, "pip", "install", "--python", sys.executable, "--upgrade", *t["pip"]])
+        else:
+            await _proc(job, [sys.executable, "-m", "ensurepip", "--upgrade"])
+            rc = await _proc(job, [sys.executable, "-m", "pip", "install", "--upgrade", *t["pip"]])
+        if rc:
+            raise RuntimeError(f"installing {', '.join(t['pip'])} failed ({rc})")
+        job["done_message"] = "Installed into God's Eye's backend environment (restart the backend to use it)."
+    elif m == "mesh2motion":
+        vend = C.ROOT / "vendor" / "mesh2motion-app"
+        git, npm = _which("git"), _which("npm.cmd", "npm")
+        if not npm:
+            raise RuntimeError("Node.js (npm) is not installed: install Node.js first")
+        if not (vend / "package.json").is_file():
+            if not git:
+                raise RuntimeError("Git is not installed: install Git first")
+            rc = await _proc(job, [git, "submodule", "update", "--init", "--depth", "1", "vendor/mesh2motion-app"], cwd=str(C.ROOT))
+            if rc or not (vend / "package.json").is_file():
+                rc = await _proc(job, [git, "clone", "--depth", "1", "https://github.com/Mesh2Motion/mesh2motion-app.git", str(vend)])
+                if rc:
+                    raise RuntimeError(f"git exited with {rc}")
+        if await _proc(job, [npm, "install", "--no-audit", "--no-fund"], cwd=str(vend)):
+            raise RuntimeError("npm install failed")
+        if await _proc(job, [_which("npx.cmd", "npx") or "npx", "vite", "build"], cwd=str(vend)):
+            raise RuntimeError("the Mesh2Motion build failed")
+    elif m == "momask":
+        from .anim import momask
+        await momask.install(job, _proc, _download)
     else:
         raise RuntimeError("this one is installed from its download page")
 
