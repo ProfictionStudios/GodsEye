@@ -22,3 +22,11 @@ workflows/_run_*.json
 *.part
 
 frontend/public/mediapipe-wasm/
+
+# desktop app build (packaging\build.ps1)
+packaging/.buildenv/
+packaging/build/
+packaging/dist/
+*.spec
+/GodsEye.exe
+/GodsEye-Setup.exe

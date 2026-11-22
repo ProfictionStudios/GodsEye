@@ -1,5 +1,16 @@
 # God's Eye - local AI creative studio
 
+## Desktop app and setup
+- **GodsEye-Setup.exe** checks everything God's Eye needs on this PC: Git, Node.js, uv, Python 3.13, the code, the backend's packages, the web interface build, the backend, then everything in Settings > Dependencies (Ollama + models, ComfyUI + model packs, Blender, FreeCAD, Unity Hub, Mesh2Motion, MediaPipe, OpenCV, MoMask...).
+  - Each item shows as found (with where and which version) or missing (with its size).
+  - Only the missing items you tick are downloaded, from official sources.
+  - It then copies GodsEye.exe into the install folder and makes Desktop and Start-menu shortcuts.
+  - `GodsEye-Setup.exe --report out.json [--finish]` checks without a window.
+- **GodsEye.exe** opens God's Eye as a desktop app in its own window (WebView2). It starts the backend first if it isn't running.
+  - The same app stays available in any browser at http://127.0.0.1:8700.
+  - `--web` opens it in the browser, `--stop` stops the backend, `--remote` also listens on the network.
+- Build both with `packaging\build.ps1` (output in `packaging\dist`). Details: `docs/DESKTOP-APP.md`.
+
 ## Install from GitHub (fresh PC)
 1. Install **Python 3.13**, **Node.js LTS** and **Git** (or let step 4 do the rest once the app runs).
 2. Clone and set up:

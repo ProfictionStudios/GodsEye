@@ -327,6 +327,21 @@ async def deps_list():
     return await asyncio.to_thread(deps.catalog)
 
 
+@router.get("/install-info")
+def install_info():
+    """Where this God's Eye is installed (used by GodsEye-Setup.exe and GodsEye.exe to find an existing installation)."""
+    import subprocess
+    import sys
+    from .. import config as C
+    try:
+        ver = subprocess.run(["git", "-C", str(C.ROOT), "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=10,
+                             creationflags=0x08000000).stdout.strip() or None
+    except Exception:  # noqa
+        ver = None
+    return {"root": str(C.ROOT), "data_root": str(C.DATA_ROOT), "python": sys.executable, "version": ver,
+            "frontend_built": (C.ROOT / "frontend" / "dist" / "index.html").is_file()}
+
+
 class DepReq(BaseModel):
     id: str
     confirm: bool = False
