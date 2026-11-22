@@ -1,5 +1,44 @@
 # Test results
 
+## Batch 2 (22 Nov 2026)
+
+| Test | Where | Result |
+|---|---|---|
+| Backend suite | `backend/tests` | **218 passed**: 202 before, plus 16 in `test_pipeline.py` |
+| State machine: documented path allowed, 7 invalid transitions refused | `test_state_machine_allows_only_the_documented_path` | Pass |
+| Workflow per target (print, game without a Smart Mesh provider, animated character) | `test_workflow_follows_the_target_and_real_providers` | Pass |
+| Reference stored read-only with a hash, run history PENDING → RUNNING → VALIDATING → PASSED → WAITING, approval sets current | test | Pass |
+| Two subjects cut to one, original kept | test | Pass |
+| A 200 px picture fails "shortest side": RETRY_REQUIRED, version kept, cannot be approved, retry is attempt 2 | test | Pass |
+| HD mesh blocked without an approved reference; Texture blocked with "Batch 7"; no provider substitution | tests | Pass |
+| HD-mesh job collected **after a simulated restart** (new database connection, job done) → WAITING, file hash equals the generator's | test | Pass |
+| A failed job → RETRY_REQUIRED; the retry calls `jobs.retry` (checkpoint) and is attempt 2 | test | Pass |
+| A run cut off inside the backend → RETRY_REQUIRED at start-up | test | Pass |
+| New geometry makes UVs and textures stale (reasons recorded); files and approvals kept; stale versions cannot be approved; texture gate blocked | test | Pass |
+| Stage context: only the stage's inputs, picture as attachment, pinned rule included, chat history excluded | test | Pass |
+| Spec written once by Qwen, reused on the second call, rewritten only with `force` | test | Pass |
+| Blender inspection: closed cube (0 open edges, 1 closed component, volume 1.00 m³); hollow skin (0.5 mm walls) fails the gate; one missing square = 4 open edges, which blocks only the print target | tests (real Blender) | Pass |
+| Inspection ends at PASSED; it records a validation and approves nothing | test | Pass |
+
+### Live run on the real backend
+Project `5e4bc84d869a4264`, built from the user's two-view rock picture.
+
+1. **Reference:** the BiRefNet mask found 2 subjects and the largest was cut out. Gates passed. The 449 px side was reported as below the recommended 512. Approved.
+2. **Spec:** written by qwen3.8:27b in 7 s (777 tokens, picture attached). The second call reused it. The hd_mesh stage context is 1,163 tokens.
+3. **HD mesh:** Davency job `c0c768fe0d8942cd` was started in Generate-only mode.
+4. **Forced restart:** the backend was stopped right after the generator finished. At start-up the run became RETRY_REQUIRED, with the job's interruption reason.
+5. **Retry** (attempt 2, job `1d57638a914f4f96`): "Continuing from the generated mesh … nothing is generated again".
+   - The run reached WAITING_FOR_USER with 11 checks.
+   - Mesh: 698,901 triangles, 0% thin walls, 1 component, 0.147 m³.
+   - Reported, not blocking: 6 open and 3 non-manifold edges.
+6. **Inspect:** PASSED with 10 checks, recorded on the HD mesh.
+7. **Texture:** blocked: "no approved geometry yet; no approved uv yet".
+8. **Unbuilt stages** (repair, retopo and the rest) report the batch that builds them.
+
+### Not verified in Batch 2
+- There is no UI yet, so nothing was clicked.
+- The Qwen run summary after the wording fix was not re-run live; the deterministic summary was checked in tests.
+
 ## Batch 1 (22 Nov 2026)
 
 | Test | Job / file | Result |

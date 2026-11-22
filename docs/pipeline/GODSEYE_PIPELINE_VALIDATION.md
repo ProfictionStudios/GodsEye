@@ -19,6 +19,33 @@ Every check reports a measured value and a limit. There are no invented scores.
 | Render comparison | `jobs.compare_render` (Demon vision) | Shape and colour 1 to 10, plus listed differences | None: the score is the model's opinion, shown as such | Report (AI) |
 | Unity import | `unityverify.py` | Headless Unity import of the package | Errors fail the hand-off | Gate (hand-off) |
 
+## Pipeline stage checks (Batch 2, `backend/app/pipeline/validators.py`)
+
+Each check is stored in `validations.checks` as name, measured value, limit, passed, gate.
+
+**Reference picture**
+
+| Check | Limit | Gate |
+|---|---|---|
+| Files unchanged (SHA-256) | All match | Yes |
+| Format | PNG, JPEG or WebP | Yes |
+| Shortest side | At least 256 px (Tripo API) | Yes |
+| Shortest side, recommended | At least 512 px (Tripo product docs) | No: reported |
+| Separate subjects | Exactly 1 (BiRefNet mask, or the background colour) | Yes |
+
+**Mesh** (measured by `backend/blender/inspect_mesh.py` after merging seam duplicates; 8 s on a 700k-triangle mesh)
+
+| Check | Limit | Gate |
+|---|---|---|
+| Files unchanged (SHA-256) | All match | Yes |
+| Triangles | More than 0 | Yes |
+| Non-finite vertices | 0 | Yes |
+| Size | Every side more than 0 | Yes |
+| Hollow skin (walls under 1% of size) | Under 50% | Yes |
+| Open edges | 0 | Only for the 3D-print target |
+| Non-manifold edges | 0 | Only for the 3D-print target |
+| Inconsistent winding, degenerate faces, components (and how many are closed), signed volume | — | No: reported |
+
 ## How the fold limit was set (measured 22 Nov 2026)
 
 | Game mesh | Folded share |

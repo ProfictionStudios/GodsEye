@@ -1,0 +1,358 @@
+"""3D Asset Pipeline, Batch 2: store, state machine, gates, invalidation, providers without fallback, resume after a restart,
+stage context, spec reuse. No GPU needed; the Blender inspection tests are skipped when Blender is missing."""
+import asyncio
+import json
+import os
+import stat
+import struct
+import time
+from pathlib import Path
+
+import pytest
+from PIL import Image, ImageDraw
+
+from app import db, jobs, services
+from app.pipeline import context, providers, runner, stages, states as S, store, validators
+from app.projectmemory import memory, projectdb
+from app.services import find_blender
+
+
+# ------------------------------------------------------------------ helpers
+@pytest.fixture(autouse=True)
+def quiet(monkeypatch):
+    runner.AUTO_SUMMARY = False                                        # no Demon call after a run
+
+    async def offline(deep=False):
+        return {"state": "stopped"}
+    monkeypatch.setattr(services, "comfy_status", offline)           # subject masks fall back to the background colour
+    yield
+    runner.AUTO_SUMMARY = True
+
+
+def picture(tmp_path, name="ref.png", size=(600, 600), boxes=((150, 100, 450, 520),)):
+    im = Image.new("RGB", size, (59, 59, 59))
+    d = ImageDraw.Draw(im)
+    for b in boxes:
+        d.rectangle(b, fill=(140, 110, 80))
+    p = tmp_path / name
+    im.save(p)
+    return db.add_asset("upload", p, "image/png", {"name": name})
+
+
+def write_glb(path: Path, verts, tris):
+    pos = struct.pack(f"<{len(verts) * 3}f", *[c for v in verts for c in v])
+    idx = struct.pack(f"<{len(tris) * 3}I", *[i for t in tris for i in t])
+    binary = pos + idx
+    gltf = {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}], "buffers": [{"byteLength": len(binary)}],
+            "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": len(pos), "target": 34962},
+                            {"buffer": 0, "byteOffset": len(pos), "byteLength": len(idx), "target": 34963}],
+            "accessors": [{"bufferView": 0, "componentType": 5126, "count": len(verts), "type": "VEC3",
+                           "min": [min(v[i] for v in verts) for i in range(3)], "max": [max(v[i] for v in verts) for i in range(3)]},
+                          {"bufferView": 1, "componentType": 5125, "count": len(tris) * 3, "type": "SCALAR"}]}
+    js = json.dumps(gltf).encode()
+    js += b" " * (-len(js) % 4)
+    binary += b"\0" * (-len(binary) % 4)
+    body = struct.pack("<I4s", len(js), b"JSON") + js + struct.pack("<I4s", len(binary), b"BIN\0") + binary
+    path.write_bytes(struct.pack("<4sII", b"glTF", 2, 12 + len(body)) + body)
+    return path
+
+
+CUBE_QUADS = [((0, 0, 0), (0, 0, 1), (0, 1, 1), (0, 1, 0)), ((1, 0, 0), (1, 1, 0), (1, 1, 1), (1, 0, 1)),
+              ((0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)), ((0, 1, 0), (0, 1, 1), (1, 1, 1), (1, 1, 0)),
+              ((0, 0, 0), (0, 1, 0), (1, 1, 0), (1, 0, 0)), ((0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1))]
+
+
+def cube(lo=0.0, hi=1.0, inward=False, verts=None, tris=None, n=6):
+    """A closed cube, each side split into n x n quads (two triangles each), wound outward (or inward)."""
+    verts, tris = (verts if verts is not None else []), (tris if tris is not None else [])
+    index = {}
+
+    def vid(p):
+        q = tuple(round(lo + (hi - lo) * c, 9) for c in p)
+        if q not in index:
+            index[q] = len(verts)
+            verts.append(q)
+        return index[q]
+    for p0, p1, p2, p3 in CUBE_QUADS:
+        def at(u, w):
+            return tuple(p0[i] + (p1[i] - p0[i]) * u + (p3[i] - p0[i]) * w for i in range(3))
+        for i in range(n):
+            for k in range(n):
+                a, b, c, d = (vid(at(i / n, k / n)), vid(at((i + 1) / n, k / n)), vid(at((i + 1) / n, (k + 1) / n)), vid(at(i / n, (k + 1) / n)))
+                tris += [(a, c, b), (a, d, c)] if inward else [(a, b, c), (a, c, d)]
+    return verts, tris
+
+
+def project_with_approved_reference(tmp_path):
+    p = store.create_project("Test rock", category="prop", target="game")
+    a = picture(tmp_path)
+    r = asyncio.run(runner.start(p["id"], "reference", settings={"asset_id": a["id"]}))
+    assert r["state"] == S.WAITING, r
+    runner.approve(r["outputs"][0])
+    return p, store.version(r["outputs"][0])
+
+
+# ------------------------------------------------------------------ state machine and workflow
+def test_state_machine_allows_only_the_documented_path():
+    path = [S.PENDING, S.RUNNING, S.VALIDATING, S.PASSED, S.WAITING, S.APPROVED]
+    for a, b in zip(path, path[1:]):
+        S.check(a, b)
+    for a, b in [(S.PENDING, S.APPROVED), (S.RUNNING, S.WAITING), (S.RUNNING, S.PASSED), (S.FAILED, S.RUNNING), (S.APPROVED, S.RUNNING),
+                 (S.RETRY, S.RUNNING), (S.BLOCKED, S.RUNNING)]:
+        with pytest.raises(S.TransitionError):
+            S.check(a, b)
+
+
+def test_workflow_follows_the_target_and_real_providers():
+    printing = [w["stage"] for w in stages.workflow({"target": "print"})]
+    assert printing == ["reference", "hd_mesh", "inspect", "repair", "export"]          # no texture, UV or rig for a print
+    game = stages.workflow({"target": "game", "topology": "quad"})
+    keys = [w["stage"] for w in game]
+    assert "hd_mesh" in keys and "prod_mesh" not in keys                               # no local Smart Mesh provider yet
+    assert next(w for w in game if w["stage"] == "retopo")["required"]
+    char = [w["stage"] for w in stages.workflow({"target": "animation", "category": "character", "segmentation": True})]
+    assert char[-3:] == ["rig", "animation", "export"] and "segment" in char
+
+
+# ------------------------------------------------------------------ reference stage
+def test_reference_is_stored_read_only_validated_and_waits_for_approval(tmp_path):
+    p = store.create_project("Chair", category="furniture")
+    a = picture(tmp_path)
+    r = asyncio.run(runner.start(p["id"], "reference", settings={"asset_id": a["id"]}))
+    assert r["state"] == S.WAITING and [h["state"] for h in json.loads(json.dumps(r["history"]))] == \
+        [S.PENDING, S.RUNNING, S.VALIDATING, S.PASSED, S.WAITING]
+    v = store.version(r["outputs"][0])
+    assert {f["role"] for f in v["files"]} == {"original", "picture"} and store.intact(v)
+    for f in v["files"]:
+        assert not os.stat(projectdb.project_dir(p["id"]) / f["path"]).st_mode & stat.S_IWRITE     # nothing can write to it again
+    assert store.passed(v["id"]) and store.current(p["id"], "reference") is None                  # validated, not yet approved
+    res = runner.approve(v["id"], "looks right")
+    assert store.run(r["id"])["state"] == S.APPROVED and store.current(p["id"], "reference")["id"] == v["id"]
+    assert res["made_stale"] == []
+
+
+def test_two_subjects_are_cut_to_one_and_the_original_is_kept(tmp_path):
+    p = store.create_project("Rock sheet")
+    a = picture(tmp_path, "two.png", (735, 449), ((42, 20, 325, 430), (457, 30, 697, 420)))
+    r = asyncio.run(runner.start(p["id"], "reference", settings={"asset_id": a["id"]}))
+    v = store.version(r["outputs"][0])
+    with Image.open(store.file_path(v, "picture")) as im:
+        assert im.size[0] == im.size[1]                                  # the square crop of one rock
+    with Image.open(store.file_path(v, "original")) as im:
+        assert im.size == (735, 449)
+    assert v["settings"]["subjects"]["count"] == 2 and r["state"] == S.WAITING
+
+
+def test_a_failed_check_needs_a_retry_and_cannot_be_approved(tmp_path):
+    p = store.create_project("Tiny")
+    a = picture(tmp_path, "tiny.png", (200, 200), ((50, 40, 150, 170),))
+    r = asyncio.run(runner.start(p["id"], "reference", settings={"asset_id": a["id"]}))
+    assert r["state"] == S.RETRY and "shortest side" in r["error"]
+    v = store.version(r["outputs"][0])
+    assert v["status"] == "failed_validation" and store.intact(v)       # kept as a failed version, never deleted
+    with pytest.raises(ValueError):
+        runner.approve(v["id"])
+    r2 = asyncio.run(runner.retry(r["id"]))
+    assert r2["retry_of"] == r["id"] and r2["attempt"] == 2
+
+
+# ------------------------------------------------------------------ gates and providers
+def test_stage_is_blocked_until_its_input_is_approved(tmp_path):
+    p = store.create_project("Lamp")
+    r = asyncio.run(runner.start(p["id"], "hd_mesh"))
+    assert r["state"] == S.BLOCKED and "no approved reference yet" in r["history"][-1]["note"]
+
+
+def test_unbuilt_stage_blocks_and_never_switches_provider(tmp_path):
+    p = store.create_project("Sword")
+    r = asyncio.run(runner.start(p["id"], "texture", override=True))
+    assert r["state"] == S.BLOCKED and "Batch 7" in r["history"][-1]["note"]
+    with pytest.raises(KeyError):
+        providers.get("texture", "local_hd")
+
+
+# ------------------------------------------------------------------ job-based stage and restart
+def fake_job_system(monkeypatch, made):
+    def new_job(kind, params):
+        j = {"id": db.uid(), "kind": kind, "status": "queued", "params": params, "result": None, "error": None, "created": time.time(),
+             "finished": None}
+        db.save_job(j)
+        made.append(j)
+        return j
+
+    async def enqueue(j):
+        return None
+    monkeypatch.setattr(jobs, "new_job", new_job)
+    monkeypatch.setattr(jobs, "enqueue", enqueue)
+    monkeypatch.setattr(providers.LocalHDMesh, "available", lambda self: {"ok": True, "reason": ""})
+
+
+CANNED = {"ok": True, "game_triangles": 12, "nonfinite_vertices": 0, "dimensions_m": [1, 1, 1], "boundary_edges": 0, "non_manifold_edges": 0,
+          "inconsistent_winding_edges": 0, "degenerate_faces": 0, "components": 1, "components_closed": 1, "signed_volume_m3": 1.0,
+          "walls": {"thin_share": 0.0, "wall_mm_p10_p50_p90": [1000, 1000, 1000], "hollow_skin": False}}
+
+
+def test_hd_mesh_job_is_collected_after_a_restart(tmp_path, monkeypatch):
+    made = []
+    fake_job_system(monkeypatch, made)
+
+    async def canned(path):
+        assert Path(path).is_file()
+        return dict(CANNED)
+    monkeypatch.setattr(validators, "inspect", canned)
+    p, ref = project_with_approved_reference(tmp_path)
+    r = asyncio.run(runner.start(p["id"], "hd_mesh", settings={"views": "auto"}))
+    assert r["state"] == S.RUNNING and r["job_id"] == made[0]["id"]
+    assert made[0]["params"]["raw_only"] is True and made[0]["params"]["isolate"] == "off"   # the generator's mesh, unchanged
+
+    projectdb._local.c[1].close()
+    projectdb._local.c = None                                           # what a restart does to the connection
+    model = tmp_path / "lib" / "test_rock_hd"
+    src = write_glb((model / "source").mkdir(parents=True) or model / "source" / "comfyui_original.glb", *cube())
+    Image.new("RGB", (64, 64)).save(model / "preview.png")
+    job = {**made[0], "status": "done", "finished": time.time(), "result": {"model": {"name": "test_rock_hd", "dir": str(model)}}}
+    db.save_job(job)
+
+    settled = asyncio.run(runner.recover())
+    assert [x["state"] for x in settled] == [S.WAITING]
+    v = store.version(store.run(r["id"])["outputs"][0])
+    assert v["kind"] == "hd_mesh" and v["inputs"] == [ref["id"]] and store.intact(v)
+    assert v["files"][0]["sha256"] == __import__("app.projectmemory.refimages", fromlist=["x"]).sha256_file(src)
+    runner.approve(v["id"])
+    assert store.current(p["id"], "geometry")["id"] == v["id"]
+
+
+def test_failed_job_needs_retry_and_retry_continues_from_the_job(tmp_path, monkeypatch):
+    made = []
+    fake_job_system(monkeypatch, made)
+    p, _ = project_with_approved_reference(tmp_path)
+    r = asyncio.run(runner.start(p["id"], "hd_mesh"))
+    db.save_job({**made[0], "status": "error", "error": "Interrupted: God's Eye restarted", "finished": time.time()})
+    asyncio.run(runner.recover())
+    r = store.run(r["id"])
+    assert r["state"] == S.RETRY and "Interrupted" in r["error"]
+    retried = []
+
+    def fake_retry(jid):
+        retried.append(jid)
+        j = {**made[0], "id": db.uid(), "status": "queued"}
+        db.save_job(j)
+        return j
+    monkeypatch.setattr(jobs, "retry", fake_retry)
+    r2 = asyncio.run(runner.retry(r["id"]))
+    assert retried == [made[0]["id"]] and r2["state"] == S.RUNNING and r2["attempt"] == 2
+
+
+def test_inspection_reports_on_the_mesh_and_ends_at_passed(tmp_path, monkeypatch):
+    made = []
+    fake_job_system(monkeypatch, made)
+
+    async def canned(path):
+        return dict(CANNED)
+    monkeypatch.setattr(validators, "inspect", canned)
+    monkeypatch.setattr(providers.BlenderInspect, "available", lambda self: {"ok": True, "reason": ""})
+    p, _ = project_with_approved_reference(tmp_path)
+    r = asyncio.run(runner.start(p["id"], "inspect"))
+    assert r["state"] == S.BLOCKED and "no geometry yet" in r["history"][-1]["note"]
+    hd = store.add_version(p["id"], "hd_mesh", "hd_mesh", [{"src": str(write_glb(tmp_path / "c.glb", *cube())), "role": "mesh"}])
+    r = asyncio.run(runner.start(p["id"], "inspect"))
+    assert r["state"] == S.PASSED and r["finished"] and r["outputs"] == []
+    assert store.validations(hd["id"])[-1]["passed"] and not store.version(hd["id"])["approved"]   # a report, not an approval
+
+
+def test_a_run_cut_off_inside_the_backend_becomes_retry_required(tmp_path):
+    p = store.create_project("Cut")
+    r = store.create_run(p["id"], "inspect", provider="blender_inspect")
+    store.transition(r["id"], S.RUNNING, "working")
+    asyncio.run(runner.recover())
+    r = store.run(r["id"])
+    assert r["state"] == S.RETRY and "restarted" in r["error"]
+
+
+# ------------------------------------------------------------------ invalidation
+def _approved(pid, stage, kind, src, inputs=(), parent=None):
+    v = store.add_version(pid, stage, kind, [{"src": str(src), "role": "mesh" if kind != "reference" else "picture"}], inputs=list(inputs),
+                          parent_id=parent)
+    store.add_validation(pid, version_id=v["id"], run_id=None, kind="deterministic",
+                         checks=[validators.chk("measured", 1, "1", True)])
+    store.approve(v["id"])
+    return store.version(v["id"])
+
+
+def test_new_geometry_makes_uvs_and_textures_stale_but_keeps_them(tmp_path):
+    p = store.create_project("Crate")
+    f = tmp_path / "f.bin"
+    f.write_bytes(b"x" * 64)
+    ref = _approved(p["id"], "reference", "reference", f)
+    hd = _approved(p["id"], "hd_mesh", "hd_mesh", f, [ref["id"]])
+    uv = _approved(p["id"], "uv", "uv", f, [hd["id"]])
+    tex = _approved(p["id"], "texture", "texture_set", f, [hd["id"], uv["id"]])
+    assert store.resolve_inputs(p["id"], "texture")[1] == []                  # everything current: textures could run
+    rep = _approved(p["id"], "repair", "repaired_mesh", f, [hd["id"]], parent=hd["id"])
+    uv2, tex2 = store.version(uv["id"]), store.version(tex["id"])
+    assert "the current geometry is now repaired_mesh v1" in uv2["stale"]
+    assert "repaired_mesh v1" in tex2["stale"] or "stale" in tex2["stale"]   # made for the old geometry (and the stale UVs)
+    assert uv2["approved"] and store.intact(uv2) and store.intact(tex2)       # kept: never deleted, files unchanged
+    assert not store.version(hd["id"])["stale"]                               # the older geometry is history, not stale
+    probs = store.resolve_inputs(p["id"], "texture")[1]
+    assert any("stale" in x for x in probs)
+    with pytest.raises(ValueError):
+        store.approve(uv["id"])                                               # a stale version cannot be approved again
+    assert store.current(p["id"], "geometry")["id"] == rep["id"]
+
+
+# ------------------------------------------------------------------ context and spec
+def test_stage_context_holds_only_the_stage_and_its_inputs(tmp_path):
+    p, ref = project_with_approved_reference(tmp_path)
+    memory.add_instruction(p["id"], "Keep the base flat")
+    pkg = context.compile_stage(p["id"], "hd_mesh")
+    assert [i["id"] for i in pkg["inputs"]] == [ref["id"]] and pkg["inputs"][0]["validation"]["passed"]
+    assert pkg["attachments"] == [str(store.file_path(ref, "picture"))]          # the picture goes as an image input
+    assert "Keep the base flat" in pkg["constraints"] and "chat history" in pkg["excluded"]
+    assert "messages" not in pkg and pkg["tokens"] > 0 and pkg["blocked_by"] == []
+    assert pkg["previous_stage"]["stage"] == "reference"
+
+
+def test_spec_is_written_once_and_then_read_from_the_database(tmp_path, monkeypatch):
+    calls = []
+
+    async def fake_ask(pid, stage, task, inputs=None, num_ctx=8192):
+        calls.append(stage)
+        return {"model": "qwen-test", "answer": {"summary": "a stone pillar"}, "tokens": 120, "pictures": 1}
+    monkeypatch.setattr(context, "ask", fake_ask)
+    p = store.create_project("Pillar")
+    first = asyncio.run(context.make_spec(p["id"]))
+    second = asyncio.run(context.make_spec(p["id"]))
+    assert not first["reused"] and second["reused"] and len(calls) == 1
+    assert store.spec(p["id"])["spec"]["summary"] == "a stone pillar" and store.spec(p["id"])["spec_model"] == "qwen-test"
+    asyncio.run(context.make_spec(p["id"], force=True))
+    assert len(calls) == 2
+
+
+# ------------------------------------------------------------------ Blender inspection (real 3D Engine)
+blender = pytest.mark.skipif(not find_blender(), reason="3D Engine (Blender) not installed")
+
+
+@blender
+def test_inspection_measures_a_closed_cube_and_finds_a_hollow_skin(tmp_path):
+    solid = validators.inspect_file(write_glb(tmp_path / "cube.glb", *cube()))
+    assert solid["boundary_edges"] == 0 and solid["components"] == 1 and solid["components_closed"] == 1
+    assert abs(abs(solid["signed_volume_m3"]) - 1.0) < 0.01 and not solid["walls"]["hollow_skin"]
+    assert all(c["passed"] for c in validators.mesh_checks(solid) if c["gate"])
+    v, t = cube()
+    cube(0.0005, 0.9995, inward=True, verts=v, tris=t)                       # inner wall 0.5 mm inside, facing the cavity
+    skin = validators.inspect_file(write_glb(tmp_path / "skin.glb", v, t))
+    assert skin["walls"]["hollow_skin"] and skin["walls"]["thin_share"] > 0.9
+    hollow = next(c for c in validators.mesh_checks(skin) if c["name"].startswith("hollow skin"))
+    assert not hollow["passed"] and hollow["gate"]
+
+
+@blender
+def test_open_edges_block_only_a_print_asset(tmp_path):
+    v, t = cube()
+    plane = validators.inspect_file(write_glb(tmp_path / "open.glb", v, t[:-2]))   # one small square missing
+    assert plane["boundary_edges"] == 4
+    gate = lambda target: next(c for c in validators.mesh_checks(plane, target) if c["name"].startswith("open edges"))
+    assert gate("print")["gate"] and not gate("print")["passed"]
+    assert not gate("game")["gate"]

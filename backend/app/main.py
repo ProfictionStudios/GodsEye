@@ -42,6 +42,15 @@ async def lifespan(app):
         _core_api.startup()
     except Exception as e:  # noqa: the rest of God's Eye starts even if the core cannot
         print(f"[core] startup failed: {type(e).__name__}: {e}", flush=True)
+
+    async def _pipeline_recover():   # 3D Asset Pipeline runs left open by the last stop (docs/pipeline): collected or set to retry
+        try:
+            n = len(await _pipe_runner.recover())
+            if n:
+                print(f"[pipeline] settled {n} stage run(s) left open by the previous run", flush=True)
+        except Exception as e:  # noqa
+            print(f"[pipeline] recovery failed: {type(e).__name__}: {e}", flush=True)
+    asyncio.get_event_loop().create_task(_pipeline_recover())
     yield
 
 
@@ -54,6 +63,8 @@ from .cad import api as _cad_api   # noqa: E402  CAD Studio: FreeCAD/OCCT geomet
 app.include_router(_cad_api.router)
 from .anim import api as _anim_api   # noqa: E402  Mesh2Motion Studio + RGB Mocap: shared characters, local Mesh2Motion
 app.include_router(_anim_api.router)
+from .pipeline import api as _pipe_api, runner as _pipe_runner   # noqa: E402  3D Asset Pipeline: stages, versions, approvals (/api/pipeline/*)
+app.include_router(_pipe_api.router)
 app.add_middleware(CORSMiddleware, allow_origins=sorted(C.ALLOWED_ORIGINS), allow_methods=["*"], allow_headers=["*"])
 
 

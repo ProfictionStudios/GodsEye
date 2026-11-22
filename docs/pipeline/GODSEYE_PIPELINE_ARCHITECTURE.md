@@ -166,6 +166,39 @@ A "3D Asset Pipeline" view inside the existing 3D page; the current New model / 
 - One row per stage: status, provider and model, parameters, Execute, real progress (job events), output, validation, Retry, Approve, previous versions.
 - **Generate Textures** stays disabled until the geometry and UV gates have passed (Batch 7).
 
+## 3.7 What Batch 2 built (22 Nov 2026)
+
+Code is in `backend/app/pipeline/`:
+
+| Module | What it does |
+|---|---|
+| `stages.py` | 12 stages: what each needs (approved) or takes (newest), what it makes, and which batch builds its provider. `workflow(spec)` picks the stages per target, decided from fields, never by an LLM. |
+| `states.py` | The state machine, with only the documented transitions |
+| `store.py` | Projects, specs, versions (read-only hashed files), runs with history, validations, approval and staleness, input gates |
+| `providers.py` | Provider interface plus Reference (local), HD mesh (a Davency job in Generate-only mode) and Inspect (Blender). Every other stage has an "Unbuilt" provider that blocks with the batch number. There is no automatic fallback. |
+| `validators.py` | Deterministic checks for reference pictures and meshes (`backend/blender/inspect_mesh.py`) |
+| `runner.py` | Start, gate, run, validate, approve and reject, retry. It collects job results through `jobs.ON_FINISH`, and `recover()` at start-up. |
+| `context.py` | Stage context compiler; Qwen calls (spec written once, run summaries) |
+| `api.py` | `/api/pipeline/*` |
+
+Endpoints:
+
+| Method | Path | Does |
+|---|---|---|
+| GET | `/api/pipeline/stages` | Stage list with providers and their availability |
+| GET, POST | `/api/pipeline/projects` | List or create projects |
+| GET | `/api/pipeline/projects/{pid}` | Workflow stages with readiness, blockers, versions, latest run, events |
+| POST | `/api/pipeline/projects/{pid}/spec` (`?force=true`) | Qwen writes the spec once |
+| GET | `/api/pipeline/projects/{pid}/context/{stage}` | The exact context a stage would send |
+| POST | `/api/pipeline/projects/{pid}/stages/{stage}/run` | Body `{provider, inputs, settings, override}` |
+| GET | `/api/pipeline/runs/{rid}` | One run |
+| POST | `/api/pipeline/runs/{rid}/retry` | Retry a run |
+| GET | `/api/pipeline/versions/{vid}` | Version with validations and lineage |
+| GET | `/api/pipeline/versions/{vid}/file/{role}` | A version's file |
+| POST | `/api/pipeline/versions/{vid}/approve` or `/reject` | Approve or reject |
+
+The UI comes with Batch 3.
+
 ## 4. Batches
 
 | Batch | Delivers | Done when (tests) |

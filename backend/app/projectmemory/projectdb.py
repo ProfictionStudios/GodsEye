@@ -36,8 +36,27 @@ CREATE INDEX IF NOT EXISTS ix_events_project ON events(project_id, id);
 CREATE TABLE IF NOT EXISTS instructions(id TEXT PRIMARY KEY, project_id TEXT NOT NULL, text TEXT NOT NULL, source TEXT, created REAL);
 CREATE TABLE IF NOT EXISTS summaries(id TEXT PRIMARY KEY, project_id TEXT NOT NULL, upto TEXT, upto_ts REAL, text TEXT,
     tokens INTEGER, model TEXT, created REAL);
+-- 3D Asset Pipeline (app/pipeline, docs/pipeline/GODSEYE_PIPELINE_ARCHITECTURE.md): the asset spec, every stage output as a version,
+-- every stage run with its state history, and every validation with measured values.
+CREATE TABLE IF NOT EXISTS asset_specs(project_id TEXT PRIMARY KEY, name TEXT, category TEXT, input_mode TEXT, target TEXT,
+    topology TEXT, poly_budget INTEGER, texture TEXT, segmentation INTEGER DEFAULT 0, rig INTEGER DEFAULT 0, spec TEXT DEFAULT '{}',
+    spec_model TEXT DEFAULT '', created REAL, updated REAL);
+CREATE TABLE IF NOT EXISTS asset_versions(id TEXT PRIMARY KEY, project_id TEXT NOT NULL, stage TEXT NOT NULL, kind TEXT NOT NULL,
+    number INTEGER NOT NULL, parent_id TEXT, inputs TEXT DEFAULT '[]', files TEXT DEFAULT '[]', provider TEXT DEFAULT '',
+    model TEXT DEFAULT '', settings TEXT DEFAULT '{}', prompt TEXT DEFAULT '', status TEXT NOT NULL DEFAULT 'new', approved INTEGER DEFAULT 0,
+    stale TEXT DEFAULT '', run_id TEXT, summary TEXT DEFAULT '', created REAL, updated REAL);
+CREATE INDEX IF NOT EXISTS ix_versions_kind ON asset_versions(project_id, kind, number);
+CREATE TABLE IF NOT EXISTS stage_runs(id TEXT PRIMARY KEY, project_id TEXT NOT NULL, stage TEXT NOT NULL, run_state TEXT NOT NULL,
+    attempt INTEGER DEFAULT 1, provider TEXT DEFAULT '', settings TEXT DEFAULT '{}', inputs TEXT DEFAULT '[]', outputs TEXT DEFAULT '[]',
+    job_id TEXT, error TEXT DEFAULT '', history TEXT DEFAULT '[]', retry_of TEXT, created REAL, updated REAL, finished REAL);
+CREATE INDEX IF NOT EXISTS ix_runs_project ON stage_runs(project_id, created);
+CREATE INDEX IF NOT EXISTS ix_runs_job ON stage_runs(job_id);
+CREATE TABLE IF NOT EXISTS validations(id TEXT PRIMARY KEY, project_id TEXT NOT NULL, version_id TEXT, run_id TEXT, kind TEXT NOT NULL,
+    passed INTEGER, checks TEXT DEFAULT '[]', summary TEXT DEFAULT '', created REAL);
+CREATE INDEX IF NOT EXISTS ix_valid_version ON validations(version_id, created);
 """
-JSON_COLS = {"state", "settings", "sources", "checks", "data"}
+JSON_COLS = {"state", "settings", "sources", "checks", "data", "spec", "inputs", "files", "outputs", "history"}
+LIST_COLS = {"sources", "inputs", "files", "outputs", "history"}
 
 
 def db_path() -> Path:
@@ -79,10 +98,11 @@ def row(r) -> dict | None:
         return None
     d = dict(r)
     for k in JSON_COLS & d.keys():
+        empty = "[]" if k in LIST_COLS else "{}"
         try:
-            d[k] = json.loads(d[k] or ("[]" if k == "sources" else "{}"))
+            d[k] = json.loads(d[k] or empty)
         except (TypeError, ValueError):
-            d[k] = [] if k == "sources" else {}
+            d[k] = json.loads(empty)
     return d
 
 

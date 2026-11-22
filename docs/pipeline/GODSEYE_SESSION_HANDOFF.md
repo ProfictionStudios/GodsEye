@@ -28,6 +28,7 @@ Then:
 - Build: `backend/app/jobs.py` (`_build_model3d`, `retopo_into`, `isolate_subject`, `fold_check`).
 - Blender: `backend/blender/process.py` (`run_retopo`, `shell_walls`) and `backend/blender/fold_check.py`.
 - Subject detection: `backend/app/subjects.py`.
+- Pipeline (Batch 2): `backend/app/pipeline/` (stages, states, store, providers, validators, runner, context, api) and `backend/blender/inspect_mesh.py`. The tables are in `E:\GodsEye\projects\projects.db`.
 
 **Docs**
 - Research: [GODSEYE_TRIPO_RESEARCH.md](GODSEYE_TRIPO_RESEARCH.md).
@@ -44,8 +45,12 @@ Then:
 
 ## 4. Next step
 
-Start Batch 2, as laid out in the architecture §3.1 to §3.4:
-1. Add the `projects.db` tables.
-2. Build the stage runner with its state machine.
-3. Add the provider interface and the context compiler.
-4. Write tests for the transitions, invalidation, and resume after restart.
+Batch 2 (the pipeline store, runner, providers, context and API) is done. It is described in the architecture §3.7, and its tests are in `backend/tests/test_pipeline.py`.
+
+Start **Batch 3**:
+1. The 3D Asset Pipeline UI in the 3D page: project list and create form, stage rows (status, provider, Run, Approve, Reject, Retry, versions, checks), and the viewer for mesh versions.
+2. A Reference stage subject picker and a consistency warning for multi-view sets.
+3. HD-mesh variants (two seeds) with comparison.
+4. Evaluate a local Smart Mesh option (no download without the user's yes) and the optional Tripo provider (a DPAPI-stored key, off by default).
+
+Push to GitHub after every task (`git push origin main`): the user asked for this on 22 Nov 2026.
