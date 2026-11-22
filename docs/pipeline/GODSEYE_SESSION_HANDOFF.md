@@ -51,10 +51,16 @@ Batch 4 is done (architecture §3.9): repair stage, rollback, restore, self-inte
 
 Batch 5 is done (architecture §3.10). No local semantic segmentation model is installed; the volume watershed is deterministic.
 
-Start **Batch 6** (Retopo and UV stages):
-1. Retopo as its own stage on the current geometry (including a parts version: per part), using the `process.py` QuadriFlow route **without** baking textures (mesh-first). Quads or triangles, a face budget from the spec or the quality mode.
-2. Checks after retopo: silhouette against the source, thin features lost (surface lost), size, closed, self-intersections.
-3. UV stage: unwrap and pack as a new UV version, with overlap and stretch metrics and a 2D UV preview.
-4. A new geometry version must make old UVs stale (already in the store rules).
+Batch 6 is done (architecture §3.11). Retopo and UV run as `pipeline_task` jobs.
+
+Start **Batch 7** (texture stage, mesh-first):
+1. A texture provider that takes the approved geometry and UV versions.
+   - Option A: bake the source (HD) colours and PBR maps onto the UVs, reusing `process.py`'s bake functions.
+   - Option B: Hunyuan3D 2.1 PBR paint (installed) from the reference picture.
+2. A texture version records the exact geometry and UV versions (inputs), and never changes them. Test E: the geometry and UV hashes stay the same.
+3. Texture checks: map sizes, every map present, UV coverage of colour, seams, material assignment, renders from 4 sides compared with the reference (Demon, reported).
+4. Regenerate textures without touching the mesh, and region edits (mask plus prompt) if the paint model supports them.
+
+Live projects ready for it: the rock `f6394a409bee4e5a` and the fan `bde5197b8f3443aa`.
 
 Push to GitHub after every task (`git push origin main`): the user asked for this on 22 Nov 2026.

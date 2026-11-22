@@ -100,6 +100,30 @@ Each check is stored in `validations.checks` as name, measured value, limit, pas
 
 The assembly inspection merges seam duplicates **within each object only**. Welding across parts fused neighbouring caps into 955 false non-manifold edges.
 
+## Retopo and UV versions (Batch 6)
+
+| Check | Limit | Gate |
+|---|---|---|
+| Retopo: outline kept, worst of front, side and top, worst part | At least 0.85 | Yes |
+| Retopo: surface lost (source points farther than 2.5 voxels) | At most 0.03 | Yes |
+| Retopo: spikes outside the source bounds | At most 0.002 | Yes |
+| Retopo: faces against the budget | At most 1.3× | Yes |
+| Retopo: size kept (largest side change) | At most 3% | Yes |
+| Retopo: quad share when quads were asked for | At least 0.9 | No: reported |
+| UV: geometry unchanged by the unwrap | — | Yes |
+| UV: UVs outside 0..1 | At most 0.1% | Yes |
+| UV: overlapping area | At most 1% | Yes |
+| UV: coverage | At least 0.5 recommended | No: reported |
+| UV: area stretch p95 | At most 2 | No: reported |
+| UV: density spread | At most 2 | No: reported |
+
+**Measured live:**
+
+| Mesh | Retopo | UV |
+|---|---|---|
+| Repaired rock | 5,379 quads, outline 98.8%, lost 0.04% | 151 islands, coverage 69%, overlap 0, stretch p95 1.12 |
+| Fan parts | 6,649 faces, outline min 92.9%, lost 1.8%, size change 0.27% | 1,586 islands, coverage 35%, overlap 0.07% |
+
 ## How the fold limit was set (measured 22 Nov 2026)
 
 | Game mesh | Folded share |

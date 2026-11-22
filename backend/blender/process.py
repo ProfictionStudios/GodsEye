@@ -2749,8 +2749,11 @@ def run_edit(blend, out_dir, edits_path, name):
 
 
 def run_retopo(src, out_dir, target_faces, tex_size, smooth_iters, smooth_kpb, bake_normal, ref_path=None, ref_mode="auto", materials_path=None,
-               model_name="model", parts_mode="auto"):
-    """Rebuild the mesh as clean quads with a polygon budget, then bake the original colours and surface detail onto it."""
+               model_name="model", parts_mode="auto", geometry_only=False, topology="quad"):
+    """Rebuild the mesh as clean quads with a polygon budget, then bake the original colours and surface detail onto it.
+    geometry_only (the pipeline's Retopo stage, mesh-first): stop after the new geometry is checked and write retopo.glb, with no UVs, no
+    bake and no exports. topology = triangle: collapse decimation of the source to target_faces triangles instead of QuadriFlow (the most
+    shape detail per polygon, Tripo's advice for static props)."""
     import time
     t0 = time.time()
     materials = None
@@ -2814,7 +2817,19 @@ def run_retopo(src, out_dir, target_faces, tex_size, smooth_iters, smooth_kpb, b
                         "closed shell before the rebuild, so the outer surface is that much larger. Generating from a picture of one object "
                         "(one view) usually gives a solid model")
         actions.append(f"thickened the hollow skin by {t_ * 1000:.1f} mm into a closed shell, then rebuilt it as usual")
-    if True:
+    if topology == "triangle":
+        # weld the generator's UV-seam splits first: decimated unwelded, every seam opened and the closing step then voxel-rebuilt
+        # the mesh (23 Nov 2026: 18,683 faces, 5,317 of them quads, for a 12,000-triangle request)
+        bm_w = bmesh.new(); bm_w.from_mesh(lp.data)
+        bmesh.ops.remove_doubles(bm_w, verts=bm_w.verts, dist=max(size * 1e-7, 1e-8))
+        bm_w.to_mesh(lp.data); bm_w.free(); lp.data.update()
+        n0 = len(lp.data.polygons)
+        if n0 > target_faces:
+            d = lp.modifiers.new("budget", "DECIMATE"); d.ratio = max(0.0005, target_faces / n0)
+            _apply_mod(lp, d)
+        quad_ok, attempts = False, []
+        actions.append(f"reduced to {len(lp.data.polygons):,} triangles (triangle topology: collapse decimation keeps the most detail per polygon)")
+    else:
         if t0_ > 250_000:
             d = lp.modifiers.new("reduce", "DECIMATE"); d.ratio = 250_000 / t0_
             _apply_mod(lp, d)
@@ -2894,7 +2909,12 @@ def run_retopo(src, out_dir, target_faces, tex_size, smooth_iters, smooth_kpb, b
             actions.append(f"closed the game mesh: removed {rep_close['fragments_removed']} loose fragment(s), filled holes along "
                            f"{rep_close['open_edges_before']} open edges ({rep_close['open_edges_after']} left)")
         iso = part_isolation([lp])["parts"][0]
-        if iso["open_edges"] or iso["non_manifold_edges"]:
+        if (iso["open_edges"] or iso["non_manifold_edges"]) and topology == "triangle":
+            # triangle topology keeps the decimated surface: a voxel rebuild would throw away the detail it was chosen for (23 Nov 2026:
+            # 8 open edges turned a 12,000-triangle request into 18,683 voxel quads). The gap is reported and measured downstream.
+            warnings.append(f"the triangle mesh keeps {iso['open_edges']} open and {iso['non_manifold_edges']} non-manifold edges (not "
+                            "voxel-rebuilt, to keep the detail); the Repair stage can fill them")
+        elif iso["open_edges"] or iso["non_manifold_edges"]:
             # still open: QuadriFlow / decimation left a surface hole filling cannot close (measured: 301 open + 43 non-manifold edges
             # on a torso after closing). A voxel remesh is closed and manifold by construction; voxel size from the face budget,
             # capped so thin parts (sleeves) keep their thickness; then fitted back onto the generated surface.
@@ -2966,6 +2986,28 @@ def run_retopo(src, out_dir, target_faces, tex_size, smooth_iters, smooth_kpb, b
     report["topology"]["faces_flipped_outward"] = flipped_
     if flipped_:
         actions.append(f"turned {flipped_:,} inward-facing faces outward before baking")
+
+    if geometry_only:
+        # the pipeline's Retopo stage: measure the new geometry against the source, export it, stop (no UVs, no bake: mesh-first)
+        report["outline_kept"] = outline_kept(hp.data, lp.data)
+        report["surface_lost"] = round(surface_lost(hp.data, lp.data, 2.5 * size / 220.0), 4)
+        report["target_faces"] = int(target_faces)
+        report["topology_requested"] = topology
+        report["dimensions_after_m"] = geometry_health([lp])["dimensions_m"]
+        while len(lp.data.uv_layers):            # no UVs from the source: the UV stage makes them for this geometry
+            lp.data.uv_layers.remove(lp.data.uv_layers[0])
+        for poly in lp.data.polygons:
+            poly.use_smooth = True
+        # back where the source was: the rebuild centres its work on the base (a library model's origin), but a part must keep its place
+        # in the assembly (23 Nov 2026: four retopologized fan parts all landed on the origin)
+        lp.location -= shift
+        _select_only([lp], lp)
+        bpy.ops.object.transform_apply(location=True, rotation=False, scale=False)
+        os.makedirs(out_dir, exist_ok=True)
+        bpy.ops.export_scene.gltf(filepath=os.path.join(out_dir, "retopo.glb"), export_format="GLB", use_selection=True)
+        report.update({"actions": actions, "warnings": warnings, "seconds": round(time.time() - t0, 1), "glb": "retopo.glb"})
+        emit(report)
+        return
 
     # 3. UVs for the new mesh
     _select_only([lp], lp)
@@ -4708,6 +4750,175 @@ def run_parts_edit(src, out_dir, ops_path):
     rep["warnings"] = warnings
     emit(rep)
 
+# ------------------------------------------------------------------ pipeline UV stage and part combining (Batch 6, 23 Nov 2026)
+def _uv_measures(objs, res=1024):
+    """UV quality of the objects' active UV maps, measured: islands, UVs outside 0..1, texture-space coverage, overlap (rasterised at
+    res x res: pixel centres covered by two or more triangles), and area stretch (each triangle's UV area / 3D area against the mesh's
+    average: 1 = no stretch). Returns (measures, count grid)."""
+    grid = np.zeros((res, res), dtype=np.uint16)
+    ratios, w3 = [], []
+    islands = out_pts = n_pts = 0
+    a3_tot = auv_tot = 0.0
+    for o in objs:
+        m = o.data
+        if not m.uv_layers:
+            continue
+        m.calc_loop_triangles()
+        nt = len(m.loop_triangles)
+        lt = np.empty(nt * 3, dtype=np.int64); m.loop_triangles.foreach_get("loops", lt); lt = lt.reshape(-1, 3)
+        vt = np.empty(nt * 3, dtype=np.int64); m.loop_triangles.foreach_get("vertices", vt); vt = vt.reshape(-1, 3)
+        uv = np.empty(len(m.loops) * 2); m.uv_layers.active.data.foreach_get("uv", uv); uv = uv.reshape(-1, 2)
+        co = np.empty(len(m.vertices) * 3); m.vertices.foreach_get("co", co); co = co.reshape(-1, 3)
+        co = (np.array(o.matrix_world)[:3, :3] @ co.T).T
+        P = co[vt]; U = uv[lt]
+        a3 = 0.5 * np.linalg.norm(np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]), axis=1)
+        e1, e2 = U[:, 1] - U[:, 0], U[:, 2] - U[:, 0]
+        au = 0.5 * np.abs(e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0])
+        ratios.append(au); w3.append(a3)
+        a3_tot += float(a3.sum()); auv_tot += float(au.sum())
+        n_pts += len(uv); out_pts += int(((uv < -1e-3) | (uv > 1 + 1e-3)).any(axis=1).sum())
+        for t in range(nt):                                   # rasterise: pixel centres inside the triangle
+            tri = U[t] * res - 0.5
+            x0, y0 = np.floor(tri.min(0)).astype(int); x1, y1 = np.ceil(tri.max(0)).astype(int)
+            x0, y0 = max(x0, 0), max(y0, 0); x1, y1 = min(x1, res - 1), min(y1, res - 1)
+            if x1 < x0 or y1 < y0:
+                continue
+            xs, ys = np.meshgrid(np.arange(x0, x1 + 1), np.arange(y0, y1 + 1))
+            p = np.stack([xs.ravel(), ys.ravel()], 1).astype(np.float64)
+            a, b, c = tri
+            d1 = (p[:, 0] - b[0]) * (a[1] - b[1]) - (a[0] - b[0]) * (p[:, 1] - b[1])
+            d2 = (p[:, 0] - c[0]) * (b[1] - c[1]) - (b[0] - c[0]) * (p[:, 1] - c[1])
+            d3 = (p[:, 0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (p[:, 1] - a[1])
+            inside = ((d1 > 0) & (d2 > 0) & (d3 > 0)) | ((d1 < 0) & (d2 < 0) & (d3 < 0))
+            if inside.any():
+                grid[p[inside, 1].astype(int), p[inside, 0].astype(int)] += 1
+        bm = bmesh.new(); bm.from_mesh(m)                      # islands: faces joined by edges whose UVs match on both sides
+        uvl = bm.loops.layers.uv.active
+        bm.faces.ensure_lookup_table()
+        par = list(range(len(bm.faces)))
+
+        def fnd(x):
+            while par[x] != x:
+                par[x] = par[par[x]]
+                x = par[x]
+            return x
+        for e in bm.edges:
+            lf = e.link_loops
+            if len(lf) != 2:
+                continue
+            l1, l2 = lf
+            a1, b1 = l1[uvl].uv, l1.link_loop_next[uvl].uv
+            a2, b2 = l2[uvl].uv, l2.link_loop_next[uvl].uv
+            if (a1 - b2).length < 1e-6 and (b1 - a2).length < 1e-6:
+                r1, r2 = fnd(l1.face.index), fnd(l2.face.index)
+                if r1 != r2:
+                    par[r1] = r2
+        islands += len({fnd(i) for i in range(len(bm.faces))})
+        bm.free()
+    if not ratios:
+        return {"uv": False}, grid
+    au = np.concatenate(ratios); a3 = np.concatenate(w3)
+    mean = auv_tot / max(a3_tot, 1e-12)
+    r = au / np.maximum(a3, 1e-15) / max(mean, 1e-15)
+    ok = a3 > 0
+    order = np.argsort(r[ok]); cw = np.cumsum(a3[ok][order]) / a3[ok].sum()
+    q = lambda t: float(r[ok][order][min(int(np.searchsorted(cw, t)), len(order) - 1)])
+    cov = int((grid > 0).sum())
+    # coverage from the exact UV triangle areas: pixel centres miss islands thinner than a pixel (23 Nov 2026: a fan with 1,779 small
+    # islands read 12 % by pixels); the pixel grid is used for overlap and the picture only
+    return {"uv": True, "islands": islands, "outside_share": round(out_pts / max(n_pts, 1), 5),
+            "coverage": round(min(1.0, auv_tot), 4), "coverage_pixels": round(cov / grid.size, 4),
+            "overlap_share": round(int((grid > 1).sum()) / max(cov, 1), 5),
+            "stretch_p05_p50_p95": [round(q(0.05), 3), round(q(0.5), 3), round(q(0.95), 3)],
+            "density_spread": round((q(0.95) / max(q(0.05), 1e-9)) ** 0.5, 3)}, grid
+
+
+def _uv_png(grid, path):
+    res = grid.shape[0]
+    img = bpy.data.images.new("uv_layout", res, res, alpha=True)
+    px = np.zeros((res, res, 4), dtype=np.float32)
+    px[..., 3] = 1.0
+    px[..., :3] = 0.12
+    px[grid == 1, :3] = (0.55, 0.62, 0.70)
+    px[grid > 1, :3] = (0.95, 0.20, 0.15)                      # overlaps in red
+    img.pixels.foreach_set(px.ravel())
+    img.filepath_raw = path
+    img.file_format = "PNG"
+    img.save()
+
+
+def run_uv(src, out_dir, cfg_path):
+    """The pipeline's UV stage: unwrap every object of the mesh into one shared 0..1 layout (Smart UV Project, then pack), measure it,
+    and export the same geometry with the new UVs. The geometry is checked to be unchanged."""
+    import time
+    t0 = time.time()
+    cfg = json.load(open(cfg_path, encoding="utf-8"))
+    os.makedirs(out_dir, exist_ok=True)
+    reset()
+    import_glb(src)
+    for x in [x for x in bpy.context.scene.objects if x.type != "MESH"]:
+        if not any(c.type == "MESH" for c in x.children_recursive):
+            bpy.data.objects.remove(x, do_unlink=True)
+    objs = meshes()
+    if not objs:
+        raise RuntimeError("the file holds no mesh")
+    before = {o.name: np.array([v.co[:] for v in o.data.vertices]) for o in objs}
+    for o in objs:                                             # one fresh UV map per object
+        while len(o.data.uv_layers):
+            o.data.uv_layers.remove(o.data.uv_layers[0])
+        o.data.uv_layers.new(name="UVMap")
+    _select_only(objs, objs[0])
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    margin = float(cfg.get("margin") or 0.004)
+    bpy.ops.uv.smart_project(angle_limit=math.radians(float(cfg.get("angle") or 60)), island_margin=margin, correct_aspect=True)
+    try:
+        bpy.ops.uv.pack_islands(margin=margin)
+    except Exception as e:  # noqa
+        warnings.append(f"packing failed: {e}")
+    bpy.ops.object.mode_set(mode="OBJECT")
+    same = all(np.array_equal(before[o.name], np.array([v.co[:] for v in o.data.vertices])) for o in objs)
+    meas, grid = _uv_measures(objs, int(cfg.get("res") or 1024))
+    _uv_png(grid, os.path.join(out_dir, "uv_layout.png"))
+    _select_only([x for x in bpy.context.scene.objects], objs[0])
+    bpy.ops.export_scene.gltf(filepath=os.path.join(out_dir, "uv.glb"), export_format="GLB", use_selection=True)
+    emit({"mode": "uv", "objects": len(objs), "faces": sum(len(o.data.polygons) for o in objs), "geometry_unchanged": bool(same),
+          "method": "Smart UV Project (one shared 0..1 layout), packed", "margin": margin, **meas, "warnings": warnings,
+          "seconds": round(time.time() - t0, 1)})
+
+
+def run_combine_parts(spec_path, out_dir):
+    """Retopologized parts back into one parts file: spec {"parts": [{"name", "path"}]}; each part's object takes the part's name."""
+    spec = json.load(open(spec_path, encoding="utf-8"))
+    os.makedirs(out_dir, exist_ok=True)
+    reset()
+    pieces = []
+    for p in spec["parts"]:
+        before = set(bpy.data.objects)
+        import_glb(p["path"])
+        new = [o for o in bpy.data.objects if o not in before]
+        ms = [o for o in new if o.type == "MESH"]
+        for o in new:
+            if o.type != "MESH":
+                bpy.data.objects.remove(o, do_unlink=True)
+        for o in ms:
+            w = o.matrix_world.copy(); o.parent = None; o.matrix_world = w
+        _select_only(ms, ms[0])
+        if len(ms) > 1:
+            bpy.ops.object.join()
+        o = bpy.context.view_layer.objects.active
+        o.name = p["name"]; o.data.name = p["name"]
+        pieces.append(o)
+    root = build_hierarchy("parts", pieces, [{"label_name": o.name} for o in pieces], [o.name for o in pieces])
+    rep = {"mode": "combine_parts", "parts": _part_measures(pieces)}
+    try:
+        rep["sheet"] = render_parts_sheet(pieces, out_dir)
+    except Exception as e:  # noqa
+        warnings.append(f"parts sheet not rendered: {e}")
+    _export_parts(root, pieces, out_dir)
+    rep["warnings"] = warnings
+    emit(rep)
+
 try:
     if mode == "process":
         run_process(argv[1], argv[2])
@@ -4731,6 +4942,13 @@ try:
         run_assemble(argv[1], argv[2])
     elif mode == "carve":
         run_carve(argv[1], argv[2], argv[3])
+    elif mode == "retopo_geometry":
+        run_retopo(argv[1], argv[2], int(argv[3]), 1024, int(argv[4]), float(argv[5]), False, None, "off", None, "model", "off",
+                   geometry_only=True, topology=argv[6] if len(argv) > 6 else "quad")
+    elif mode == "uv_unwrap":
+        run_uv(argv[1], argv[2], argv[3])
+    elif mode == "combine_parts":
+        run_combine_parts(argv[1], argv[2])
     elif mode == "segment":
         run_segment(argv[1], argv[2], argv[3])
     elif mode == "parts_edit":

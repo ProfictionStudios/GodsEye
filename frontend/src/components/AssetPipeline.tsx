@@ -136,7 +136,7 @@ function VersionCard({ v, waiting, compare, onCompare, onAction, onPartsEdit }: 
   const [show3d, setShow3d] = useState(false);
   const [meas, setMeas] = useState(false);
   const mesh = v.files.find((f) => f.role === "mesh");
-  const pic = v.files.find((f) => f.role === "picture") || v.files.find((f) => f.role === "preview");
+  const pic = v.files.find((f) => f.role === "picture") || v.files.find((f) => f.role === "uv_preview") || v.files.find((f) => f.role === "preview");
   const views = v.files.filter((f) => f.role.startsWith("view_"));
   const glb = mesh && /\.(glb|gltf)$/i.test(mesh.name);
   const badge = v.stale ? ["stale", "bg-warn/15 text-warn"] : v.approved ? ["approved", "bg-ok/15 text-ok"]
@@ -153,7 +153,9 @@ function VersionCard({ v, waiting, compare, onCompare, onAction, onPartsEdit }: 
       </div>
       {v.stale && <div className="mt-1 text-[11.5px] text-warn">{v.stale}</div>}
       <div className="mt-2 flex gap-3">
-        {pic && <img src={pipeline.file(v.id, pic.role)} className="h-28 w-28 shrink-0 rounded border border-line bg-viewport object-contain" title={pic.name} />}
+        {pic && <a href={pipeline.file(v.id, pic.role)} target="_blank" rel="noreferrer" className="shrink-0">
+          <img src={pipeline.file(v.id, pic.role)} className={`${pic.role === "uv_preview" ? "h-40 w-40" : "h-28 w-28"} rounded border border-line bg-viewport object-contain`}
+            title={pic.role === "uv_preview" ? "UV layout: grey = used, red = overlapping (click to open full size)" : pic.name} /></a>}
         {views.map((f) => <img key={f.role} src={pipeline.file(v.id, f.role)} className="h-28 w-28 shrink-0 rounded border border-line bg-viewport object-contain" title={f.role.slice(5)} />)}
         <div className="min-w-0 flex-1 text-[12px] text-mute">{v.summary || "No summary yet."}</div>
       </div>
@@ -319,6 +321,9 @@ function StageRow({ s, d, busy, onRun, onRetry, onVersion, onPartsEdit }: {
   const [views, setViews] = useState("auto");
   const [variants, setVariants] = useState(1);
   const [gran, setGran] = useState("balanced");
+  const [topo, setTopo] = useState(d.project.spec?.topology === "triangle" ? "triangle" : "quad");
+  const [faces, setFaces] = useState<number | "">(d.project.spec?.poly_budget || "");
+  const [smooth, setSmooth] = useState(2);
   const [cmp, setCmp] = useState<string[]>([]);
   const p = provs.find((x) => x.key === prov) || provs[0];
   const active = !!r && ACTIVE.has(r.state);
@@ -373,7 +378,26 @@ function StageRow({ s, d, busy, onRun, onRetry, onVersion, onPartsEdit }: {
               <span className="text-[11px] text-faint">Parts are volumes cut at their necks; thin sheets are their own parts. Caps are flat.</span>
             </div>
           )}
-          {!["reference", "hd_mesh", "prod_mesh", "texture", "repair", "segment"].includes(s.stage) && (
+          {s.stage === "retopo" && (
+            <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+              <select className="field !w-auto !py-1 text-xs" value={topo} onChange={(e) => setTopo(e.target.value)}>
+                <option value="quad">Quads (editing, rigging, animation)</option><option value="triangle">Triangles (static props: most detail per polygon)</option></select>
+              <label className="text-mute">faces <input type="number" min={300} className="field ml-1 inline !w-24 !py-0.5" placeholder="quality mode" value={faces}
+                onChange={(e) => setFaces(e.target.value ? +e.target.value : "")} /></label>
+              <select className="field !w-auto !py-1 text-xs" value={smooth} onChange={(e) => setSmooth(+e.target.value)}>
+                {["No smoothing", "Light smoothing", "Medium smoothing", "Strong smoothing"].map((l, i) => <option key={l} value={i}>{l}</option>)}</select>
+              <button className="btn btn-gold !py-1.5 text-xs" disabled={!canRun}
+                onClick={() => onRun("retopo", { provider: prov, settings: { topology: topo, smoothing: smooth, ...(faces ? { faces } : {}) } })}>Retopologize</button>
+              <span className="w-full text-[11px] text-faint">Runs as a job. No UVs or textures are made here; a parts version is done part by part. The result is checked against the source (outline, surface lost, size, budget).</span>
+            </div>
+          )}
+          {s.stage === "uv" && (
+            <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+              <button className="btn btn-gold !py-1.5 text-xs" disabled={!canRun} onClick={() => onRun("uv", { provider: prov })}>Unwrap UVs</button>
+              <span className="text-[11px] text-faint">One shared layout for every part; measured for overlap, stretch and coverage. The geometry is checked to stay unchanged.</span>
+            </div>
+          )}
+          {!["reference", "hd_mesh", "prod_mesh", "texture", "repair", "segment", "retopo", "uv"].includes(s.stage) && (
             <button className="btn btn-gold mt-3 !py-1.5 text-xs" disabled={!canRun} onClick={() => onRun(s.stage, { provider: prov })}>
               {s.stage === "inspect" ? "Inspect newest mesh" : `Run ${s.title}`}</button>
           )}

@@ -72,11 +72,17 @@ async def validate_version(v: dict, spec: dict, run_id: str | None) -> dict:
         checks += validators.mesh_checks(rep, spec.get("target") or "general")
         if v["kind"] == "parts":
             checks += validators.parts_checks((v.get("settings") or {}).get("segment") or {})
+        if v["kind"] == "retopo_mesh":
+            checks += validators.retopo_checks((v.get("settings") or {}).get("retopo") or {})
         if v["kind"] == "repaired_mesh" and v.get("parent_id"):
             # measured against its input: a repair that made anything worse never becomes current (the input stays: the rollback)
             before = validators.last_report(v["parent_id"]) or await validators.inspect(store.file_path(store.version(v["parent_id"]), "mesh"))
             checks += validators.repair_checks(before, rep, (v.get("settings") or {}).get("repair") or {})
         summary = json.dumps(rep)
+    elif v["kind"] == "uv":
+        checks = [validators.chk("files unchanged since stored (SHA-256)", store.intact(v), "all match", store.intact(v))]
+        checks += validators.uv_checks((v.get("settings") or {}).get("uv") or {})
+        summary = ""
     else:
         checks = [validators.chk("files unchanged since stored (SHA-256)", store.intact(v), "all match", store.intact(v))]
         summary = ""

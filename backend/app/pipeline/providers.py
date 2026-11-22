@@ -523,6 +523,215 @@ class LocalPartsEdit(Provider):
                                       parent_id=v["id"], summary=f"Edited parts v{v['number']}: " + "; ".join(r.get("applied") or []) + ".")])
 
 
+# ------------------------------------------------------------------ stages that run as queued jobs (Batch 6)
+class JobProvider(Provider):
+    """Long 3D Engine work as a God's Eye job (kind "pipeline_task"): it shows in the Task Manager, never holds an API request open,
+    and a restart settles it like any other job. work() returns the outputs; collect() turns the finished job back into versions."""
+
+    async def run(self, ctx: RunContext) -> Result:
+        from .. import jobs
+        j = jobs.new_job("pipeline_task", {"pipeline_run": ctx.run["id"], "stage": self.stage, "provider": self.key,
+                                           "_stages": [self.title], "prompt": f"{STAGES[self.stage].title} for {ctx.project['name']}"})
+        await jobs.enqueue(j)
+        return Result(job_id=j["id"])
+
+    async def work(self, ctx: RunContext, job: dict) -> list[Output]:
+        raise NotImplementedError
+
+    async def collect(self, ctx: RunContext, job: dict) -> Result:
+        outs = ((job.get("result") or {}).get("outputs")) or []
+        if not outs:
+            raise RuntimeError(f"job {job['id']} finished without outputs")
+        return Result(outputs=[Output(**o) for o in outs])
+
+
+async def run_pipeline_task(j: dict):
+    """Job runner for JobProvider stages."""
+    from dataclasses import asdict
+
+    from .. import jobs
+    from . import runner as _runner
+    p = j["params"]
+    r = store.run(p["pipeline_run"])
+    if not r:
+        raise RuntimeError("the pipeline run of this job no longer exists")
+    prov = get(p["stage"], p["provider"])
+    await jobs.emit(j, status="running", stage=0, progress=0.02, message=f"{prov.title}: starting")
+    outs = await prov.work(_runner._ctx(r), j)
+    await jobs.finish(j, "done", result={"outputs": [asdict(o) for o in outs]})
+
+
+def _budget(ctx: RunContext) -> int:
+    from .. import blender as bl, quality_modes
+    if ctx.settings.get("faces"):
+        return max(100, min(200_000, int(ctx.settings["faces"])))
+    if ctx.spec.get("poly_budget"):
+        return max(100, min(200_000, int(ctx.spec["poly_budget"])))
+    return bl.POLY_BUDGETS.get(str(quality_modes.get("budget")), 6000)
+
+
+class LocalRetopo(JobProvider):
+    """Retopology as its own stage (mesh-first: no UVs, no bake): QuadriFlow quads (or collapse-decimated triangles) to a face budget, with
+    hollow skins thickened first, then measured against the source (outline kept per view, surface lost, size). A parts version is
+    retopologized part by part (each gets its share of the budget by surface) and joined again. settings: topology = quad | triangle,
+    faces (default: the spec's budget, else the quality mode's), smoothing 0-3."""
+    key, stage, title = "blender_retopo", "retopo", "3D Engine retopology (QuadriFlow quads or decimated triangles)"
+
+    def available(self) -> dict:
+        from ..services import find_blender
+        return {"ok": bool(find_blender()), "reason": "" if find_blender() else "3D Engine (Blender) is not installed"}
+
+    async def run(self, ctx: RunContext) -> Result:
+        v = ctx.inputs[0]
+        if v["kind"] == "prod_mesh" and not ctx.settings.get("force"):
+            raise ValueError("this is a Smart Mesh: it already has production topology (Tripo: P-series output is not retopologized). "
+                             "Run with force to retopologize it anyway")
+        return await super().run(ctx)
+
+    async def work(self, ctx: RunContext, job: dict) -> list[Output]:
+        import asyncio
+        import json as _json
+
+        from .. import blender, config as C, jobs
+        from ..jobs import DEFAULT_SMOOTH
+        v = ctx.inputs[0]
+        topo = ctx.settings.get("topology") or ("triangle" if ctx.spec.get("topology") == "triangle" else "quad")
+        if topo not in ("quad", "triangle"):
+            raise ValueError("topology must be quad or triangle")
+        faces = _budget(ctx)
+        it, kpb = blender.SMOOTH_LEVELS.get(int(ctx.settings.get("smoothing", DEFAULT_SMOOTH)), blender.SMOOTH_LEVELS[0])
+        d = C.CACHE_DIR / "pipeline" / job["id"]
+        d.mkdir(parents=True, exist_ok=True)
+        parts = [(f["role"][5:], store.file_path(v, f["role"])) for f in v["files"] if f["role"].startswith("part:")] if v["kind"] == "parts" else []
+        shares = {p["name"]: p.get("area_share") or 0 for p in ((v.get("settings") or {}).get("segment") or {}).get("parts") or []}
+
+        async def one(src, out, n, label, k, total):
+            await jobs.emit(job, progress=0.05 + 0.85 * k / max(total, 1), message=f"Retopology of {label}: {n:,} {topo} faces")
+            r = await asyncio.to_thread(blender._run, ["retopo_geometry", str(src), str(out), str(n), str(it), str(kpb), topo], 1800)
+            s = _retopo_summary(r)
+            bad_shape = s["outline_min"] < 0.85 or (s["surface_lost"] or 0) > 0.03
+            over = (s["faces"] or 0) > 1.5 * n
+            if topo == "quad" and (bad_shape or over):
+                # quads lost the shape (thin blades, wires: 23 Nov 2026, a fan guard kept 42 % of its outline), or an open part was voxel
+                # rebuilt far over its share of the budget (the fan's motor housing: 6,945 faces for a share of 1,784). Triangles keep thin
+                # features and hold the budget; they are used only when they keep the shape.
+                why = (f"quads lost the shape (outline {s['outline_min']:.0%}, surface lost {(s['surface_lost'] or 0):.0%})" if bad_shape else
+                       f"quads came out at {s['faces']:,} faces for a share of {n:,}")
+                await jobs.emit(job, message=f"{label}: {why}; trying triangles")
+                r2 = await asyncio.to_thread(blender._run, ["retopo_geometry", str(src), str(out) + "_tri", str(n), str(it), str(kpb), "triangle"], 1800)
+                s2 = _retopo_summary(r2)
+                tri_ok = s2["outline_min"] >= 0.85 and (s2["surface_lost"] or 0) <= 0.03
+                if tri_ok or (bad_shape and s2["outline_min"] > s["outline_min"] and (s2["surface_lost"] or 0) <= (s["surface_lost"] or 0)):
+                    import shutil
+                    shutil.rmtree(out, ignore_errors=True)
+                    shutil.move(str(out) + "_tri", str(out))
+                    r2["fallback"] = f"{why}: triangles instead ({s2['faces']:,} faces, outline {s2['outline_min']:.0%})"
+                    return r2
+            return r
+        if parts:
+            reps, spec = {}, {"parts": []}
+            for k, (name, path) in enumerate(parts):
+                n = max(300, int(round(faces * (shares.get(name) or 1 / len(parts)))))
+                reps[name] = await one(path, d / name, n, f"part {name}", k, len(parts))
+                spec["parts"].append({"name": name, "path": str(d / name / "retopo.glb")})
+            (d / "combine.json").write_text(_json.dumps(spec), encoding="utf-8")
+            comb = await asyncio.to_thread(blender._run, ["combine_parts", str(d / "combine.json"), str(d / "combined")], 900)
+            sheet = jobs.parts_sheet_image(d / "combined", comb.get("sheet"))
+            if sheet is not None:
+                sheet.save(d / "combined" / "parts_sheet.png")
+            files = _parts_files(d / "combined")
+            meas = {"per_part": {nm: _retopo_summary(r) for nm, r in reps.items()}, "budget": faces, "topology": topo,
+                    "parts": comb["parts"]}
+            meas.update(_retopo_worst(meas["per_part"]))
+            # the assembly keeps its size: joined parts against the source parts (a part moved off its place changes the bounds)
+            before = validators.last_report(v["id"]) or await validators.inspect(store.file_path(v, "mesh"))
+            after = await validators.inspect(d / "combined" / "parts.glb")
+            meas["dimensions_before_m"], meas["dimensions_after_m"] = before.get("dimensions_m"), after.get("dimensions_m")
+            meas["fallbacks"] = {nm: s["fallback"] for nm, s in meas["per_part"].items() if s.get("fallback")}
+            summary = (f"Retopologized {len(parts)} parts to {topo}s (budget {faces:,} faces, shared by surface): "
+                       + "; ".join(f"{nm} {s['faces']:,} {'triangles' if s.get('fallback') or s.get('topology') == 'triangle' else 'faces'}, "
+                                   f"outline min {s['outline_min']:.0%}" for nm, s in meas["per_part"].items())
+                       + (". " + "; ".join(f"{nm}: {fb}" for nm, fb in meas["fallbacks"].items()) if meas["fallbacks"] else ""))
+        else:
+            r = await one(store.file_path(v, "mesh"), d / "single", faces, f"{v['kind']} v{v['number']}", 0, 1)
+            files = [{"src": str(d / "single" / "retopo.glb"), "role": "mesh", "name": "retopo.glb"}]
+            meas = {**_retopo_summary(r), "budget": faces, "topology": topo, "warnings": r.get("warnings"), "actions": r.get("actions")}
+            if r.get("fallback"):
+                meas["fallbacks"] = {"mesh": r["fallback"]}
+            meas.update(_retopo_worst({"mesh": meas}))
+            summary = (f"Retopologized {v['kind']} v{v['number']} to {meas['faces']:,} {topo} faces (budget {faces:,}"
+                       + (f", {meas['quads']:,} quads" if topo == "quad" else "") + f"); outline kept {meas['outline_min']:.1%} in the worst view, "
+                       f"surface lost {meas['surface_lost']:.2%}" + (". Quad remesh failed: decimated instead" if topo == "quad" and not meas["quad_ok"] else "")
+                       + (". " + "; ".join(r.get("warnings") or []) if r.get("warnings") else ""))
+        return [Output("retopo_mesh", files, model=f"3D Engine {'QuadriFlow' if topo == 'quad' else 'collapse decimation'}",
+                       settings={"retopo": meas, "topology": topo, "faces": faces, "smoothing": ctx.settings.get("smoothing", DEFAULT_SMOOTH)},
+                       parent_id=v["id"], summary=summary)]
+
+
+def _retopo_summary(r: dict) -> dict:
+    tp = r.get("topology") or {}
+    ok = r.get("outline_kept") or {}
+    return {"faces": tp.get("faces"), "quads": tp.get("quads"), "triangles": tp.get("game_triangles"), "quad_ratio": tp.get("quad_ratio"),
+            "quad_ok": bool(tp.get("quad_remesh")), "outline_kept": ok, "outline_min": min((ok.get(k) or 0) for k in ("front", "side", "top")) if ok else 0,
+            "spikes": max((ok.get(k + "_outside") or 0) for k in ("front", "side", "top")) if ok else 0,
+            "surface_lost": r.get("surface_lost"), "dimensions_before_m": r.get("dimensions_m"), "dimensions_after_m": r.get("dimensions_after_m"),
+            "hollow_skin": bool((r.get("walls") or {}).get("thin_shell")), "seconds": r.get("seconds"), "fallback": r.get("fallback"),
+            "topology": r.get("topology_requested")}
+
+
+def _retopo_worst(per: dict) -> dict:
+    vals = list(per.values())
+    return {"outline_min_all": min(x["outline_min"] for x in vals), "surface_lost_max": max(x["surface_lost"] or 0 for x in vals),
+            "spikes_max": max(x["spikes"] for x in vals), "faces_total": sum(x["faces"] or 0 for x in vals)}
+
+
+class LocalUV(JobProvider):
+    """UV unwrap as its own stage: one shared 0..1 layout for every object of the current mesh (Smart UV Project + pack), measured
+    (islands, overlap, outside 0..1, coverage, stretch) and drawn as uv_layout.png. The geometry is checked to be unchanged.
+    Meshes over 200,000 triangles are refused: retopologize first (Tripo's Smart UV takes at most 80,000)."""
+    key, stage, title = "blender_uv", "uv", "3D Engine UV unwrap (Smart UV Project, packed)"
+    LIMIT = 200_000
+
+    def available(self) -> dict:
+        from ..services import find_blender
+        return {"ok": bool(find_blender()), "reason": "" if find_blender() else "3D Engine (Blender) is not installed"}
+
+    async def run(self, ctx: RunContext) -> Result:
+        v = ctx.inputs[0]
+        rep = validators.last_report(v["id"]) or {}
+        tris = rep.get("game_triangles")
+        if tris and tris > self.LIMIT:
+            raise ValueError(f"{v['kind']} v{v['number']} has {tris:,} triangles: UV unwrapping is for the production mesh (at most "
+                             f"{self.LIMIT:,}); retopologize first")
+        return await super().run(ctx)
+
+    async def work(self, ctx: RunContext, job: dict) -> list[Output]:
+        import asyncio
+        import json as _json
+
+        from .. import blender, config as C, jobs
+        from .. import quality_modes
+        v = ctx.inputs[0]
+        d = C.CACHE_DIR / "pipeline" / job["id"]
+        d.mkdir(parents=True, exist_ok=True)
+        # margin = about 4 pixels of the texture the asset will get (measured 23 Nov 2026: a fixed 0.004 left a fan with 1,779 small
+        # islands at 12.5 % coverage, 0.001 gave 35 %; a rock 63 % -> 69 %). Seam angle 80: fewest islands at the same stretch.
+        tex = int(ctx.settings.get("tex") or quality_modes.get("tex") or 2048)
+        cfg = {"margin": float(ctx.settings.get("margin") or round(4.0 / tex, 5)), "angle": float(ctx.settings.get("angle") or 80)}
+        (d / "cfg.json").write_text(_json.dumps(cfg), encoding="utf-8")
+        await jobs.emit(job, progress=0.1, message=f"Unwrapping {v['kind']} v{v['number']}")
+        r = await asyncio.to_thread(blender._run, ["uv_unwrap", str(store.file_path(v, "mesh")), str(d / "uv"), str(d / "cfg.json")], 1800)
+        files = [{"src": str(d / "uv" / "uv.glb"), "role": "mesh", "name": "uv.glb"},
+                 {"src": str(d / "uv" / "uv_layout.png"), "role": "uv_preview", "name": "uv_layout.png"}]
+        meas = {k: r.get(k) for k in ("objects", "faces", "geometry_unchanged", "method", "margin", "islands", "outside_share", "coverage",
+                                      "coverage_pixels", "overlap_share", "stretch_p05_p50_p95", "density_spread", "seconds")}
+        meas.update({"texture_px": tex, "angle": cfg["angle"]})
+        summary = (f"Unwrapped {v['kind']} v{v['number']} ({r.get('objects')} object(s)): {r.get('islands')} islands, {r.get('coverage', 0):.0%} of "
+                   f"the texture used, overlap {r.get('overlap_share', 0):.2%}, stretch p95 {(r.get('stretch_p05_p50_p95') or [0, 0, 0])[2]}; geometry "
+                   + ("unchanged" if r.get("geometry_unchanged") else "CHANGED"))
+        return [Output("uv", files, model="Smart UV Project", settings={"uv": meas}, parent_id=v["id"], summary=summary)]
+
+
 # ------------------------------------------------------------------ inspection
 class BlenderInspect(Provider):
     """Measures the input mesh (backend/blender/inspect_mesh.py); the result is a validation of that version, not a new version."""
@@ -542,8 +751,16 @@ class BlenderInspect(Provider):
 
 REGISTRY: dict[str, list[Provider]] = {k: [] for k in STAGES}
 for _p in (LocalReference(), LocalHDMesh(), TripoMesh("hd_mesh", "v3.1-20260211"), TripoMesh("prod_mesh", "P2-20260801"), BlenderInspect(),
-           LocalRepair(), LibraryImport(), LocalSegment(), LocalPartsEdit()):
+           LocalRepair(), LibraryImport(), LocalSegment(), LocalPartsEdit(), LocalRetopo(), LocalUV()):
     REGISTRY[_p.stage].append(_p)
+
+
+def _register_job_kind():
+    from .. import jobs
+    jobs.EXTRA_RUNNERS["pipeline_task"] = run_pipeline_task
+
+
+_register_job_kind()
 for _k, _lst in REGISTRY.items():
     if not _lst:
         _lst.append(Unbuilt(_k))

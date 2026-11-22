@@ -280,6 +280,41 @@ Endpoints:
 - Rename, merge, cap, split, delete, and a GLB download per part.
 - A granularity choice on the stage.
 
+## 3.11 What Batch 6 added (23 Nov 2026)
+
+**Stages that run as jobs:** `JobProvider` stages run as God's Eye jobs (kind `pipeline_task`). They show in the Task Manager, never hold an API request open, and a restart settles them like any job. Retopo and UV use this.
+
+**Retopo stage** (provider `blender_retopo`, `process.py` mode `retopo_geometry`): the rebuild route with `geometry_only` (mesh-first: no UVs, no bake, no exports).
+- **Topology:**
+  - quad: QuadriFlow; hollow skins are thickened first;
+  - triangle: collapse decimation of the welded source, keeping a small gap open rather than voxel-rebuilding it.
+- **Face budget:** from the run's `faces` setting, else the spec, else the quality mode.
+- **Placement:** the result is moved back to the source's position.
+- **Parts versions:** each part gets its share of the budget by surface and is retopologized on its own, then the parts are joined (mode `combine_parts`).
+- **Per-part fallback:** when quads lose a part's shape (outline under 85% or more than 3% of the surface lost) or come out over 1.5× its share, that part is redone as triangles. The triangles are kept only if they keep the shape, and the switch is recorded.
+- **Refusal:** a Smart Mesh (`prod_mesh`) is refused unless `force` is set (Tripo: P-series output is not retopologized).
+
+**Retopo checks** (`validators.retopo_checks`):
+- outline kept ≥ 85% (worst view, worst part);
+- surface lost ≤ 3%;
+- spikes outside the source bounds ≤ 0.2%;
+- faces ≤ 1.3× the budget;
+- size kept (the whole assembly for parts);
+- quad share reported.
+
+**UV stage** (provider `blender_uv`, mode `uv_unwrap`):
+- Smart UV Project at an 80° seam angle and pack, one shared 0..1 layout for all parts.
+- Margin of about 4 texture pixels (4 / texture size of the quality mode).
+- Meshes over 200,000 triangles are refused ("retopologize first"; Tripo's limit is 80,000).
+- Measured: islands, UVs outside 0..1, coverage (exact UV area), overlap (1024² raster), area stretch p05/p50/p95, texel-density spread, geometry unchanged.
+- Output: `uv.glb` and a `uv_layout.png` picture (grey = used, red = overlap).
+
+**UV checks** (`validators.uv_checks`):
+- Gates: geometry unchanged, nothing outside 0..1, overlap ≤ 1%.
+- Reported: coverage, stretch, density spread, islands.
+
+**UI:** Retopo controls (quads or triangles, faces, smoothing); a UV button; the UV layout shown on the version.
+
 ## 4. Batches
 
 | Batch | Delivers | Done when (tests) |

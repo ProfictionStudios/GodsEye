@@ -656,6 +656,78 @@ def test_segmentation_cuts_volumes_at_the_neck_and_edits_make_new_versions(tmp_p
     assert c.post(f"/api/pipeline/versions/{v['id']}/parts-edit", json={"ops": [{"op": "explode"}]}).status_code == 400
 
 
+# ------------------------------------------------------------------ Batch 6: retopology and UV stages
+def test_retopo_and_uv_checks_hold_the_measured_limits():
+    good = {"outline_min_all": 0.97, "surface_lost_max": 0.001, "spikes_max": 0.0, "faces_total": 5500, "budget": 6000, "topology": "quad",
+            "quad_ratio": 1.0, "dimensions_before_m": [1, 1, 1], "dimensions_after_m": [0.99, 1, 1]}
+    assert all(c["passed"] for c in validators.retopo_checks(good) if c["gate"])
+    shredded = {**good, "outline_min_all": 0.7, "surface_lost_max": 0.2}
+    failed = {c["name"] for c in validators.retopo_checks(shredded) if c["gate"] and not c["passed"]}
+    assert failed == {"outline kept (worst view, worst part)", "surface lost (thin features gone)"}
+    uv = {"geometry_unchanged": True, "outside_share": 0.0, "overlap_share": 0.0, "coverage": 0.65, "stretch_p05_p50_p95": [0.8, 1.0, 1.1],
+          "density_spread": 1.2, "islands": 100}
+    assert all(c["passed"] for c in validators.uv_checks(uv))
+    bad = {c["name"] for c in validators.uv_checks({**uv, "overlap_share": 0.05, "geometry_unchanged": False}) if not c["passed"]}
+    assert bad == {"overlapping UV area", "geometry unchanged by the unwrap"}
+
+
+@pytest.fixture
+def job_queue_inline(tmp_path, monkeypatch):
+    """Pipeline jobs run where they are queued (no worker in tests); logs, storage check and GPU probe faked."""
+    from app import store as appstore, config as C
+    monkeypatch.setattr(jobs, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(appstore, "check_space", lambda *a, **k: None)
+    monkeypatch.setattr(services, "gpu_info", lambda: {})
+    monkeypatch.setattr(C, "CACHE_DIR", tmp_path / "cache")
+
+    async def run_now(j):
+        await providers.run_pipeline_task(j)
+    monkeypatch.setattr(jobs, "enqueue", run_now)
+
+
+def _approved_mesh(p, tmp_path, kind="hd_mesh"):
+    v = store.add_version(p["id"], kind, kind, [{"src": str(_dumbbell(tmp_path)), "role": "mesh"}])
+    store.add_validation(p["id"], version_id=v["id"], run_id=None, kind="deterministic", checks=[validators.chk("m", 1, "1", True)],
+                         summary=json.dumps(validators.inspect_file(store.file_path(v, "mesh"))))
+    store.approve(v["id"])
+    return v
+
+
+@blender
+def test_retopo_then_uv_as_jobs_mesh_first(tmp_path, job_queue_inline):
+    p = store.create_project("Dumbbell", target="game", poly_budget=2000)
+    hd = _approved_mesh(p, tmp_path)
+    r = asyncio.run(runner.start(p["id"], "retopo", settings={"topology": "quad", "smoothing": 0}))
+    assert r["state"] == S.WAITING, (r["state"], r.get("error"))
+    rt = store.version(r["outputs"][0])
+    m = rt["settings"]["retopo"]
+    assert rt["kind"] == "retopo_mesh" and rt["parent_id"] == hd["id"] and m["budget"] == 2000
+    assert m["outline_min_all"] >= 0.85 and m["surface_lost_max"] <= 0.03 and m["faces_total"] <= 2600
+    checks = {c["name"]: c for c in store.validations(rt["id"])[-1]["checks"]}
+    assert checks["outline kept (worst view, worst part)"]["passed"] and checks["faces against the budget"]["passed"]
+    assert db.get_job(r["job_id"])["kind"] == "pipeline_task"                    # ran as a queued job
+    runner.approve(rt["id"])
+    u = asyncio.run(runner.start(p["id"], "uv"))
+    assert u["state"] == S.WAITING, (u["state"], u.get("error"))
+    uv = store.version(u["outputs"][0])
+    um = uv["settings"]["uv"]
+    assert um["geometry_unchanged"] and um["overlap_share"] <= 0.01 and um["outside_share"] == 0 and uv["inputs"] == [rt["id"]]
+    assert {f["role"] for f in uv["files"]} == {"mesh", "uv_preview"}
+    runner.approve(uv["id"])
+    probs = store.resolve_inputs(p["id"], "texture")[1]
+    assert probs == []                                                            # geometry and UVs approved: only the provider is missing
+    t = asyncio.run(runner.start(p["id"], "texture"))
+    assert t["state"] == S.BLOCKED and "Batch 7" in t["history"][-1]["note"]
+
+
+@blender
+def test_a_smart_mesh_is_not_retopologized_without_force(tmp_path, job_queue_inline):
+    p = store.create_project("Smart", target="game")
+    _approved_mesh(p, tmp_path, kind="prod_mesh")
+    r = asyncio.run(runner.start(p["id"], "retopo"))
+    assert r["state"] == S.RETRY and "Smart Mesh" in r["error"]
+
+
 # ------------------------------------------------------------------ Blender inspection (real 3D Engine)
 
 

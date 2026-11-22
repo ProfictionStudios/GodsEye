@@ -1,5 +1,33 @@
 # Progress: 3D Asset Pipeline
 
+## Batch 6: retopology and UV stages (23 Nov 2026)
+
+**Done**
+- **Pipeline jobs:** stages can run as queued God's Eye jobs (`pipeline_task`); Retopo and UV do.
+- **Retopo stage:**
+  - geometry only (mesh-first);
+  - quads (QuadriFlow) or triangles (collapse decimation);
+  - face budget from the run, the spec or the quality mode;
+  - the result is put back at the source's position;
+  - parts are done one by one with a budget share and joined again;
+  - per-part fallback to triangles when quads lose the shape or overshoot the budget;
+  - a Smart Mesh is refused unless forced;
+  - checks against the source: outline, surface lost, spikes, budget, size.
+- **UV stage:**
+  - one shared layout, margin from the texture size, 80° seam angle;
+  - measured overlap, outside 0..1, coverage, stretch, density spread, islands;
+  - the geometry is checked to be unchanged;
+  - a UV layout picture.
+- **UI:** Retopo controls, a UV button, the UV picture on the version.
+- **Fixed while testing live:**
+  - triangle mode had decimated an unwelded mesh, so the seams opened and a voxel rebuild followed;
+  - retopologized parts all landed at the origin;
+  - the fixed UV margin of 0.004 left a 12.5% layout.
+
+**Verified:** see [GODSEYE_TEST_RESULTS.md](GODSEYE_TEST_RESULTS.md), Batch 6.
+
+**Next:** Batch 7, the explicit GENERATE TEXTURES stage (bake from the source and/or Hunyuan3D 2.1 paint), texture versions tied to their geometry and UV versions, and regional edits.
+
 ## Batch 5: segmentation into volumes, part editing (22 Nov 2026)
 
 **Done**

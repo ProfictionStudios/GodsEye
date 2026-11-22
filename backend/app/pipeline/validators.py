@@ -222,7 +222,44 @@ def repair_checks(before: dict, after: dict, repair: dict) -> list[dict]:
     ]
 
 
-CAP_HEAVY = 0.25        # a part whose flat caps are more than this share of its surface was a patch of another part's skin
+def retopo_checks(rt: dict) -> list[dict]:
+    """A retopologized mesh against its source: the rebuild route's own limits (process.py OUTLINE_MIN 85 %, SURFACE_LOST_MAX 3 %),
+    no spikes outside the source's bounds, size kept, and the face budget. For parts, the worst part counts."""
+    out = [chk("outline kept (worst view, worst part)", round(rt.get("outline_min_all", 0), 3), ">= 0.85", rt.get("outline_min_all", 0) >= 0.85,
+               note="share of the source's silhouette from front, side and top that the new mesh covers"),
+           chk("surface lost (thin features gone)", round(rt.get("surface_lost_max") or 0, 4), "<= 0.03", (rt.get("surface_lost_max") or 0) <= 0.03,
+               note="source surface points farther than 2.5 voxels from the new mesh"),
+           chk("surface outside the source's bounds (spikes)", round(rt.get("spikes_max") or 0, 4), "<= 0.002", (rt.get("spikes_max") or 0) <= 0.002)]
+    faces, budget = rt.get("faces_total") or rt.get("faces") or 0, rt.get("budget") or 0
+    if budget:
+        out.append(chk("faces against the budget", f"{faces:,} / {budget:,}", "<= 1.3 x budget", faces <= 1.3 * budget,
+                       note="a voxel rebuild after a failed quad remesh can exceed the budget"))
+    if rt.get("topology") == "quad":
+        qr = rt.get("quad_ratio")
+        out.append(chk("quad share", qr if qr is not None else "per part", ">= 0.9 (quads asked for)",
+                       qr is None or qr >= 0.9, gate=False, note="" if qr is None or qr >= 0.9 else "the quad remesh failed; triangles instead"))
+    b, a = rt.get("dimensions_before_m"), rt.get("dimensions_after_m")
+    if b and a:
+        dmax = max(abs(x - y) for x, y in zip(a, b)) / max(max(b), 1e-9)
+        out.append(chk("size kept (largest side change)", round(dmax, 4), "<= 0.03 of the size", dmax <= 0.03))
+    return out
+
+
+def uv_checks(uv: dict) -> list[dict]:
+    """UV layout: geometry untouched, nothing outside 0..1, no overlap (Smart UV Project should never overlap), and what the layout gives
+    a texture (coverage, stretch, density spread) reported."""
+    s = uv.get("stretch_p05_p50_p95") or [0, 0, 0]
+    return [chk("geometry unchanged by the unwrap", bool(uv.get("geometry_unchanged")), "unchanged", bool(uv.get("geometry_unchanged"))),
+            chk("UVs outside 0..1", uv.get("outside_share"), "<= 0.001", (uv.get("outside_share") or 0) <= 0.001),
+            chk("overlapping UV area", uv.get("overlap_share"), "<= 0.01", (uv.get("overlap_share") or 0) <= 0.01,
+                note="share of the covered texture pixels used by two or more faces"),
+            chk("texture space used (coverage)", uv.get("coverage"), ">= 0.5 recommended", (uv.get("coverage") or 0) >= 0.5, gate=False),
+            chk("area stretch p05 / p50 / p95 (1 = none)", s, "p95 <= 2", s[2] <= 2.0, gate=False),
+            chk("texel density spread (p95 / p05)", uv.get("density_spread"), "<= 2", (uv.get("density_spread") or 0) <= 2.0, gate=False),
+            chk("islands", uv.get("islands"), "reported", True, gate=False)]
+
+
+CAP_HEAVY = 0.25       # a part whose flat caps are more than this share of its surface was a patch of another part's skin
 
 
 def parts_checks(seg: dict) -> list[dict]:

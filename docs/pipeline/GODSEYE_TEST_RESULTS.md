@@ -1,5 +1,41 @@
 # Test results
 
+## Batch 6 (23 Nov 2026)
+
+| Test | Where | Result |
+|---|---|---|
+| Backend suite | `backend/tests` | **234 passed** (34 pipeline tests) |
+| Retopo and UV checks hold their limits (a shredded mesh fails outline and surface lost; a UV set with overlap or moved geometry fails) | test | Pass |
+| Real Blender dumbbell: Retopo as a `pipeline_task` job (2,000-face budget) → outline at least 85%, surface lost at most 3%, within budget → approved → UV job → geometry unchanged, no overlap, inside 0..1 → approved → Textures blocked only by "Batch 7" | test | Pass |
+| A Smart Mesh (`prod_mesh`) is refused by Retopo without `force` | test | Pass |
+
+### Direct runs on the stone pillar (generator mesh)
+| Mode | Result | Time |
+|---|---|---|
+| Quads, 6,000 | 5,509 quads, outline 99.5%, surface lost 0.05% | 36 s |
+| Triangles, 12,000 | First run: 18,683 faces with 5,317 quads (bug: unwelded seams, then an open gap caused a voxel rebuild). **After the fix: 11,994 triangles, outline 99.8%, lost 0%** | 30 s |
+| UV | 4–5 s, no overlap, stretch p95 1.09–1.13 | — |
+
+### Live on the real backend
+**"Hollow rock (Test C)", repaired thick shell**
+- Retopo job: 16 s, **5,379 quads**, outline 98.8%, surface lost 0.04%, size within 0.6%.
+- UV: 5 s, 151 islands, **69% coverage**, overlap 0, stretch p95 1.12, geometry unchanged.
+
+**"Desk fan", parts v3 (4 parts), budget 8,000**
+
+| Attempt | What happened | Result |
+|---|---|---|
+| 1 | Thin parts lost their shape with quads (guard outline 42%, surface lost 52%, crossings 26%, 33,969 faces). The parts also landed at the origin | Refused; parts v3 stayed current |
+| 2 | Parts back in place (size within 0.27%); blades and guard as triangles (outline 98% and 93%) | Refused on budget: 11,913 / 8,000 (motor housing voxel-rebuilt to 6,945 faces) |
+| 3 | Base 2,077 quads; blades 1,940, guard 951 and motor housing 1,681 triangles | **Passed**: 6,649 faces, outline min 92.9%, lost 1.8%, crossings 4.5% |
+
+- UV on the fan: margin 0.004 gave 12.5% coverage (1,779 islands). The margin is now from the texture size (0.00098 for 4096 px) at an 80° seam angle: **35% coverage**, 1,586 islands, overlap 0.07%, geometry unchanged.
+- In the UI, the UV row shows the layout picture; the version is approved and current.
+
+### Not verified in Batch 6
+- Triangle topology was run live only as the per-part fallback.
+- No character was retopologized.
+
 ## Batch 5 (22 Nov 2026)
 
 | Test | Where | Result |
