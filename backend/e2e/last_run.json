@@ -1,0 +1,71 @@
+{
+ "time": 1795072799.200988,
+ "args": {
+  "model": "m5test_single",
+  "unity_project": "E:\\GodsEye\\cache\\unity-check\\mcp-urp-6000.6.4f1",
+  "no_blender": false,
+  "no_unity": false
+ },
+ "results": [
+  [
+   "services connected (Demon, Davency, 3D Engine)",
+   "PASS",
+   "5 Demon models",
+   1.5
+  ],
+  [
+   "every page's data loads",
+   "PASS",
+   "12 endpoints",
+   18.0
+  ],
+  [
+   "integrations: built-ins checked, MCP tools discovered live",
+   "PASS",
+   "{'ollama': 'connected', 'comfyui': 'connected', 'engine3d': 'connected', 'blender': 'ready', 'unity': 'ready', 'git': 'connected', 'terminal': 'connected', 'files': 'connected'}; Blender MCP: 10 tools in 6.9 s",
+   13.3
+  ],
+  [
+   "3D model: game-ready files and parts",
+   "PASS",
+   "9 parts, 11,120 triangles",
+   0.2
+  ],
+  [
+   "3D editor: apply an edit, then undo it",
+   "PASS",
+   "renamed + moved front_frame and back; task log 4 lines",
+   32.1
+  ],
+  [
+   "Unity packages (URP, HDRP) download",
+   "PASS",
+   "URP 11.1 MB, 12 assets; HDRP 11.0 MB, 11 assets",
+   1.7
+  ],
+  [
+   "Unity: headless import check URP + HDRP",
+   "PASS",
+   "URP ok (6000.6.4f1); HDRP ok (6000.4.12f1)",
+   54.6
+  ],
+  [
+   "Unity project: install (live MCP check when open), then remove",
+   "PASS",
+   "15 written, compile True, Unity the project is not open in Unity; Unity imports the files the next time it opens the project; removed 15 files, restored 0",
+   22.4
+  ],
+  [
+   "Blender: open, check through MCP, close",
+   "PASS",
+   "Blender loaded 9 parts from model.blend; picture blender_view.png; closed again",
+   8.4
+  ],
+  [
+   "task manager: retry refuses finished tasks",
+   "PASS",
+   "20 recent tasks, models listed: ['5.8.3-58210709+++UE5+Release-5.8', 'qwen3.8:27b', 'vintage_desk_fan', 'vintage_desk_fan_assembled']",
+   0.0
+  ]
+ ]
+}

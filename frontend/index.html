@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>God's Eye</title>
+    <script>
+      // UI v3 (22 Nov 2026, Claude-like layout) switches once to "warm" (warm charcoal, clay accent); a theme chosen afterwards in Settings is kept.
+      try {
+        if (!localStorage.getItem("ge-theme-v2")) { localStorage.setItem("ge-theme", "warm"); localStorage.setItem("ge-theme-v2", "1"); localStorage.setItem("ge-ui-v2", "1"); }
+        document.documentElement.dataset.theme = localStorage.getItem("ge-theme") || "warm";
+      } catch (e) { document.documentElement.dataset.theme = "warm"; }
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

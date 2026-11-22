@@ -1,0 +1,22 @@
+# dependencies and builds
+backend/.venv/
+frontend/node_modules/
+frontend/dist/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# this PC's settings and data (API keys are never here: they are DPAPI-encrypted under the data folder's secrets\)
+config/settings.json
+config/storage.json
+config/mcp.json
+config/mcp.json.bak
+config/gpu_benchmark.json
+logs/
+outputs/
+database/
+data/
+agents/sandbox/
+workflows/_run_*.json
+*.log
+*.part

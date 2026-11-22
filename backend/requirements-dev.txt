@@ -1,0 +1,2 @@
+﻿# test-only dependencies (not needed to run God's Eye)
+pytest>=8
