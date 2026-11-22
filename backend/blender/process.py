@@ -540,6 +540,43 @@ def part_isolation(objs):
                      "one object": "a single object"}[kind]}
 
 
+def shell_walls(o, size, samples=2000):
+    """How thick the generated surface is. From sampled faces a ray goes inward (against the face normal) to the next surface: a solid
+    object gives object-sized distances, a hollow skin gives millimetres. 22 Nov 2026: a rock from a two-view picture came back from the
+    3D generator as a closed skin 0.6-1.0 mm thick (every sampled wall under 1 % of its size, signed volume 0.0009 m3 against 0.14 m3
+    for a solid rock of the same size). The rebuild's voxel copy (about size / 220 per voxel, 5.5 mm there) cannot resolve such a wall,
+    punched pits through it, and the decimation that followed crumpled the game mesh. Solid models measured 0 to 10 % thin walls."""
+    import random
+    from mathutils.bvhtree import BVHTree
+    me = o.data
+    mw = o.matrix_world
+    vs = [mw @ v.co for v in me.vertices]
+    tree = BVHTree.FromPolygons(vs, [tuple(p.vertices) for p in me.polygons])
+    n3 = mw.to_3x3().inverted().transposed()
+    rnd = random.Random(1)
+    idx = list(range(len(me.polygons)))
+    pick = idx if len(idx) <= samples else rnd.sample(idx, samples)
+    eps, lim = size * 1e-4, size * 0.01
+    hits = thin = 0
+    walls = []
+    for i in pick:
+        p = me.polygons[i]
+        c = mw @ p.center
+        nv = (n3 @ p.normal).normalized()
+        loc, _, _, d = tree.ray_cast(c - nv * eps, -nv, size * 2)
+        if loc is None:
+            continue
+        hits += 1
+        walls.append(d)
+        if d < lim:
+            thin += 1
+    walls.sort()
+    share = thin / hits if hits else 0.0
+    q = (lambda t: round(walls[int(t * (len(walls) - 1))] * 1000, 2)) if walls else (lambda t: None)
+    return {"sampled": len(pick), "inward_hits": hits, "thin_share": round(share, 3), "wall_mm_p10_p50_p90": [q(0.1), q(0.5), q(0.9)],
+            "thin_limit_mm": round(lim * 1000, 2), "thin_shell": bool(hits >= 50 and share >= 0.5)}
+
+
 def close_game_mesh(o, min_share=0.01):
     """Make a rebuilt game mesh one closed volume: drop loose fragments under min_share of its faces, fill the holes left by
     QuadriFlow or decimation, make normals consistent. Measured 19 Nov 2026: QuadriFlow left 814 open edges on a thin sleeve, and
@@ -2735,76 +2772,92 @@ def run_retopo(src, out_dir, target_faces, tex_size, smooth_iters, smooth_kpb, b
     lp = hp.copy(); lp.data = hp.data.copy(); lp.name = "game_mesh"
     bpy.context.collection.objects.link(lp)
     lp.data.materials.clear()
-    if t0_ > 250_000:
-        d = lp.modifiers.new("reduce", "DECIMATE"); d.ratio = 250_000 / t0_
-        _apply_mod(lp, d)
-    lp.data.remesh_voxel_size = size / 220.0
-    lp.data.remesh_voxel_adaptivity = 0.0
-    _select_only([lp], lp)
-    bpy.ops.object.voxel_remesh()
-    actions.append(f"made a watertight base with a {size / 220.0 * 1000:.1f} mm voxel remesh")
-    quad_ok = True
-    # QuadriFlow's pre-check rejects any edge shorter than 0.0001 units (an absolute size); a voxel remesh of a
-    # 1 m model leaves a few of those. Remesh at 100 units across and scale back afterwards.
-    up = 100.0 / max(size, 1e-6)
-    lp.scale = (up, up, up)
-    _select_only([lp], lp)
-    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
-    base_mesh = lp.data.copy()            # the watertight voxel mesh: every QuadriFlow attempt starts from it
-    base_dims = list(geometry_health([lp])["dimensions_m"] or [])
-    attempts = []
-    quad_ok = False                       # set only by an attempt that passed its checks
-    for seed in ((0, 1, 2) if os.environ.get("GODSEYE_QUADRIFLOW") != "0" else ()):   # "0": a previous run crashed in QuadriFlow
-        try:
-            if seed:
-                old_me = lp.data
-                lp.data = base_mesh.copy()
-                bpy.data.meshes.remove(old_me)
-            before_f = len(lp.data.polygons)
-            _select_only([lp], lp)
-            r = bpy.ops.object.quadriflow_remesh(use_mesh_symmetry=False, use_preserve_sharp=False, use_preserve_boundary=False, preserve_attributes=False,
-                                                 smooth_normals=True, mode="FACES", target_faces=int(target_faces), seed=seed)
-            if "FINISHED" not in r or len(lp.data.polygons) == before_f:
-                raise RuntimeError(f"QuadriFlow returned {r}")
-            h = geometry_health([lp])   # QuadriFlow is multi-threaded and can return NaN vertices or a collapsed mesh
-            if h["nonfinite_vertices"] or h["degenerate_objects"] or not same_size(h["dimensions_m"], base_dims, 0.10):
-                raise RuntimeError(f"QuadriFlow (seed {seed}) gave a broken mesh: {h['nonfinite_vertices']} non-finite vertices, "
-                                   f"size {h['dimensions_m']} vs {base_dims}")
-            ok_ = outline_kept(base_mesh, lp.data)    # did the quads keep the shape? (thin parts, spikes)
-            worst = min(ok_[k] for k in ("front", "side", "top"))
-            spikes = max(ok_[k + "_outside"] for k in ("front", "side", "top"))
-            if worst < OUTLINE_MIN or spikes > 0.002:
-                raise RuntimeError(f"QuadriFlow (seed {seed}) changed the shape: outline kept front {ok_['front']:.0%}, side {ok_['side']:.0%}, "
-                                   f"top {ok_['top']:.0%} (needs {OUTLINE_MIN:.0%}); {spikes:.2%} of the surface sticks out of the model's bounds")
-            lost = surface_lost(base_mesh, lp.data, (size / 220.0) * up * 2.5)   # 2.5 voxels of the watertight base, at the remesh scale
-            if lost > SURFACE_LOST_MAX:
-                raise RuntimeError(f"QuadriFlow (seed {seed}) lost {lost:.1%} of the surface (thin parts such as blades or wires collapsed; "
-                                   f"limit {SURFACE_LOST_MAX:.0%})")
-            ok_["surface_lost"] = round(lost, 4)
-            attempts.append({"seed": seed, "ok": True, "outline_kept": ok_})
-            quad_ok = True
-            break
-        except Exception as e:
-            attempts.append({"seed": seed, "ok": False, "error": str(e)[:200]})
-            quad_ok = False
-    if quad_ok:
-        actions.append(f"rebuilt the mesh as quads with QuadriFlow (target {int(target_faces)} faces"
-                       + (f", attempt {len(attempts)}" if len(attempts) > 1 else "") + ")")
+    walls = shell_walls(hp, size)
+    report["walls"] = walls
+    thin_shell = walls["thin_shell"]
+    if thin_shell:
+        # a hollow skin: no voxel copy, no QuadriFlow, no shrinkwrap (each of them needs a wall thicker than its own resolution).
+        # The generated surface itself is reduced to the budget (collapse decimation keeps it on the surface, both walls).
+        n0 = len(lp.data.polygons)
+        if n0 > target_faces * 2:
+            d = lp.modifiers.new("budget", "DECIMATE"); d.ratio = max(0.0005, target_faces * 2 / n0)
+            _apply_mod(lp, d)
+        quad_ok, attempts = False, []
+        warnings.append(f"the generated mesh is a hollow skin (walls {walls['wall_mm_p10_p50_p90'][1]} mm thick, {walls['thin_share']:.0%} of "
+                        "sampled walls under 1% of the model's size): it was reduced directly as triangles, because a voxel or quad rebuild "
+                        "punches holes through walls this thin. Generating from a picture of one object (one view) usually gives a solid model")
+        actions.append(f"reduced the generated surface directly to {len(lp.data.polygons):,} triangles (hollow skin: no voxel or quad rebuild)")
     else:
-        warnings.append(("quad remesh failed (" + "; ".join(a.get("error", "") for a in attempts) + ")" if attempts else
-                         "quad remesh switched off after a QuadriFlow crash") + "; fell back to triangle decimation")
-        old_me = lp.data
-        lp.data = base_mesh.copy()
-        bpy.data.meshes.remove(old_me)
-        d = lp.modifiers.new("budget", "DECIMATE"); d.ratio = max(0.0005, target_faces * 2 / max(len(lp.data.polygons), 1))
-        _apply_mod(lp, d)
-    bpy.data.meshes.remove(base_mesh)
-    lp.scale = (1 / up, 1 / up, 1 / up)
-    _select_only([lp], lp)
-    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
-    # snap the new surface onto the (smoothed) original so the silhouette matches
-    sw = lp.modifiers.new("fit", "SHRINKWRAP"); sw.target = hp; sw.wrap_method = "NEAREST_SURFACEPOINT"
-    _apply_mod(lp, sw)
+        if t0_ > 250_000:
+            d = lp.modifiers.new("reduce", "DECIMATE"); d.ratio = 250_000 / t0_
+            _apply_mod(lp, d)
+        lp.data.remesh_voxel_size = size / 220.0
+        lp.data.remesh_voxel_adaptivity = 0.0
+        _select_only([lp], lp)
+        bpy.ops.object.voxel_remesh()
+        actions.append(f"made a watertight base with a {size / 220.0 * 1000:.1f} mm voxel remesh")
+        quad_ok = True
+        # QuadriFlow's pre-check rejects any edge shorter than 0.0001 units (an absolute size); a voxel remesh of a
+        # 1 m model leaves a few of those. Remesh at 100 units across and scale back afterwards.
+        up = 100.0 / max(size, 1e-6)
+        lp.scale = (up, up, up)
+        _select_only([lp], lp)
+        bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+        base_mesh = lp.data.copy()            # the watertight voxel mesh: every QuadriFlow attempt starts from it
+        base_dims = list(geometry_health([lp])["dimensions_m"] or [])
+        attempts = []
+        quad_ok = False                       # set only by an attempt that passed its checks
+        for seed in ((0, 1, 2) if os.environ.get("GODSEYE_QUADRIFLOW") != "0" else ()):   # "0": a previous run crashed in QuadriFlow
+            try:
+                if seed:
+                    old_me = lp.data
+                    lp.data = base_mesh.copy()
+                    bpy.data.meshes.remove(old_me)
+                before_f = len(lp.data.polygons)
+                _select_only([lp], lp)
+                r = bpy.ops.object.quadriflow_remesh(use_mesh_symmetry=False, use_preserve_sharp=False, use_preserve_boundary=False, preserve_attributes=False,
+                                                     smooth_normals=True, mode="FACES", target_faces=int(target_faces), seed=seed)
+                if "FINISHED" not in r or len(lp.data.polygons) == before_f:
+                    raise RuntimeError(f"QuadriFlow returned {r}")
+                h = geometry_health([lp])   # QuadriFlow is multi-threaded and can return NaN vertices or a collapsed mesh
+                if h["nonfinite_vertices"] or h["degenerate_objects"] or not same_size(h["dimensions_m"], base_dims, 0.10):
+                    raise RuntimeError(f"QuadriFlow (seed {seed}) gave a broken mesh: {h['nonfinite_vertices']} non-finite vertices, "
+                                       f"size {h['dimensions_m']} vs {base_dims}")
+                ok_ = outline_kept(base_mesh, lp.data)    # did the quads keep the shape? (thin parts, spikes)
+                worst = min(ok_[k] for k in ("front", "side", "top"))
+                spikes = max(ok_[k + "_outside"] for k in ("front", "side", "top"))
+                if worst < OUTLINE_MIN or spikes > 0.002:
+                    raise RuntimeError(f"QuadriFlow (seed {seed}) changed the shape: outline kept front {ok_['front']:.0%}, side {ok_['side']:.0%}, "
+                                       f"top {ok_['top']:.0%} (needs {OUTLINE_MIN:.0%}); {spikes:.2%} of the surface sticks out of the model's bounds")
+                lost = surface_lost(base_mesh, lp.data, (size / 220.0) * up * 2.5)   # 2.5 voxels of the watertight base, at the remesh scale
+                if lost > SURFACE_LOST_MAX:
+                    raise RuntimeError(f"QuadriFlow (seed {seed}) lost {lost:.1%} of the surface (thin parts such as blades or wires collapsed; "
+                                       f"limit {SURFACE_LOST_MAX:.0%})")
+                ok_["surface_lost"] = round(lost, 4)
+                attempts.append({"seed": seed, "ok": True, "outline_kept": ok_})
+                quad_ok = True
+                break
+            except Exception as e:
+                attempts.append({"seed": seed, "ok": False, "error": str(e)[:200]})
+                quad_ok = False
+        if quad_ok:
+            actions.append(f"rebuilt the mesh as quads with QuadriFlow (target {int(target_faces)} faces"
+                           + (f", attempt {len(attempts)}" if len(attempts) > 1 else "") + ")")
+        else:
+            warnings.append(("quad remesh failed (" + "; ".join(a.get("error", "") for a in attempts) + ")" if attempts else
+                             "quad remesh switched off after a QuadriFlow crash") + "; fell back to triangle decimation")
+            old_me = lp.data
+            lp.data = base_mesh.copy()
+            bpy.data.meshes.remove(old_me)
+            d = lp.modifiers.new("budget", "DECIMATE"); d.ratio = max(0.0005, target_faces * 2 / max(len(lp.data.polygons), 1))
+            _apply_mod(lp, d)
+        bpy.data.meshes.remove(base_mesh)
+        lp.scale = (1 / up, 1 / up, 1 / up)
+        _select_only([lp], lp)
+        bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+        # snap the new surface onto the (smoothed) original so the silhouette matches
+        sw = lp.modifiers.new("fit", "SHRINKWRAP"); sw.target = hp; sw.wrap_method = "NEAREST_SURFACEPOINT"
+        _apply_mod(lp, sw)
     for poly in lp.data.polygons:
         poly.use_smooth = True
     try:
@@ -2814,7 +2867,10 @@ def run_retopo(src, out_dir, target_faces, tex_size, smooth_iters, smooth_kpb, b
             actions.append(f"closed the game mesh: removed {rep_close['fragments_removed']} loose fragment(s), filled holes along "
                            f"{rep_close['open_edges_before']} open edges ({rep_close['open_edges_after']} left)")
         iso = part_isolation([lp])["parts"][0]
-        if iso["open_edges"] or iso["non_manifold_edges"]:
+        if (iso["open_edges"] or iso["non_manifold_edges"]) and thin_shell:
+            warnings.append(f"the game mesh of the hollow skin keeps {iso['open_edges']} open and {iso['non_manifold_edges']} non-manifold "
+                            "edges: a voxel rebuild would punch holes through its walls")
+        elif iso["open_edges"] or iso["non_manifold_edges"]:
             # still open: QuadriFlow / decimation left a surface hole filling cannot close (measured: 301 open + 43 non-manifold edges
             # on a torso after closing). A voxel remesh is closed and manifold by construction; voxel size from the face budget,
             # capped so thin parts (sleeves) keep their thickness; then fitted back onto the generated surface.

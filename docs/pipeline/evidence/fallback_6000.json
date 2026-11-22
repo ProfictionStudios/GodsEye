@@ -1,0 +1,17 @@
+{
+ "source_tris": 699514,
+ "size": 1.217,
+ "source_folded": 0.0,
+ "voxel_faces": 96106,
+ "voxel_folded": 0.0728,
+ "A_decimated_only": {
+  "faces": 22290,
+  "folded": 0.0786
+ },
+ "B_current_fallback_shrinkwrap_nearest": 0.1083,
+ "C_shrinkwrap_project_along_normal_1pct": 0.1095,
+ "D_decimate_generated_mesh_directly": {
+  "faces": 12000,
+  "folded": 0.1618
+ }
+}

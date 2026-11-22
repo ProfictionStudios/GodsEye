@@ -1,0 +1,17 @@
+{
+ "file": "E:\\GodsEye\\outputs\\3d-models\\rock_pillar_game\\source\\comfyui_original.glb",
+ "signed_volume_m3_after_merge": 0.141259,
+ "size_m": 1.3056,
+ "sampled_faces": 4000,
+ "inward_ray_hits": 3998,
+ "wall_mm_p10_p50_p90": [
+  265.53,
+  474.53,
+  733.06
+ ],
+ "share_walls_under_1pct_of_size": 0.0,
+ "surface_crossings_per_line": {
+  "2": 300,
+  "4": 1
+ }
+}

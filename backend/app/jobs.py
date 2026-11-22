@@ -930,6 +930,7 @@ async def _build_model3d(j: dict, off: int = 0, base: float = 0.0):
             except Exception as e:
                 analysis = {"skipped": f"analysis failed: {type(e).__name__}: {e}"}
         problems = reference_problems(analysis)
+        ref = await isolate_subject(j, ref, analysis, E)
         await E(0, 0.08, "Demon is listing the materials in the picture (for metallic and roughness maps)")
         await gpu_prepare("llm")
         ref_mats = await reference_materials(ref["path"], analysis.get("object_type") or p.get("prompt", ""))
@@ -1106,11 +1107,7 @@ async def _build_model3d(j: dict, off: int = 0, base: float = 0.0):
         report["generate_only"] = {"model": "the 3D generator's GLB, unchanged", "source": str(src_mesh.name)}
         log_line(j, "Generate only: model.glb is the 3D generator's output, unchanged")
         await E(3, 0.83, "Generate only: rendering the previews of the unchanged model (no quad rebuild or texture bake)")
-        for png, style in (("preview.png", "textured"), ("preview_wire.png", "wire")):   # the quad rebuild renders these otherwise
-            try:
-                await blender.wire(str(out / "model.glb"), str(out / png), 768, style)
-            except Exception as e:  # noqa
-                log_line(j, f"Preview {png} could not be rendered: {type(e).__name__}: {e}"[:300])
+        await render_previews(out, j)
 
     # ---- Stage: game-ready quad mesh + baked textures (the high poly stays next to it as highpoly.glb)
     check(j)
@@ -1122,7 +1119,11 @@ async def _build_model3d(j: dict, off: int = 0, base: float = 0.0):
                                    ref_mats, str(p.get("parts", "auto")))
         if retopo.get("error"):
             report.setdefault("warnings", []).append("game mesh step failed, kept the high-poly mesh: " + retopo["error"])
+            report["game_mesh_rejected"] = {"error": retopo["error"], "fold_check": retopo.get("fold_check")}
+            await E(3, 0.86, "Game mesh not used: " + retopo["error"][:200] + ". Keeping the generated high-poly model.")
             retopo = None
+            if not (out / "preview.png").is_file():
+                await render_previews(out, j)
         else:
             report["textures"] = retopo.get("textures", [])
             await E(3, 0.88, "Demon is naming the parts")
@@ -1158,7 +1159,8 @@ async def _build_model3d(j: dict, off: int = 0, base: float = 0.0):
     meta = {"name": out.name, "dir": str(out), "analysis": analysis, "report": report, "verify": ver, "textures": tex,
             "final_check": {"ok": True, "problems": [], "time": time.time()}, "carve": carve_rep,
             "comfy_seconds": res["seconds"], "reference": ref["id"], "geometry": geo, "views": views_info, "mode": "multi-view" if multi else "single-view",
-            "similarity": similarity, "reference_problems": problems, "reference_materials": ref_mats, "generate_only": raw_only}
+            "similarity": similarity, "reference_problems": problems, "reference_materials": ref_mats, "generate_only": raw_only,
+            "subject_isolation": p.get("_isolation")}
     if p.get("design"):
         meta["design"] = p["design"]
     if retopo:
@@ -1304,6 +1306,51 @@ async def deliver(j: dict, out: Path, dl: dict) -> dict:
     return res
 
 
+async def isolate_subject(j: dict, ref: dict, analysis: dict, E) -> dict:
+    """Single-view image-to-3D needs one subject per picture. When the vision check says the picture shows several objects or views and
+    the picture really holds clearly separate subjects, build the largest one only (a new upload asset; the original stays as it was).
+    22 Nov 2026: two views of one rock side by side came back from the generator as one hollow 0.75 mm skin of two rocks.
+    p["isolate"] = "off" keeps the whole picture; a multi-view job never isolates."""
+    p = j["params"]
+    if p.get("isolate", "auto") == "off" or str(p.get("views", "auto")) == "multi" or analysis.get("skipped"):
+        return ref
+    if p.get("_isolated_asset"):              # a retried job reuses its crop
+        a = db.get_asset(p["_isolated_asset"])
+        if a and Path(a["path"]).is_file():
+            return a
+    issues = " ".join(str(x) for x in (analysis.get("issues") or [])).lower()
+    if analysis.get("single_object") is not False and "view" not in issues:
+        return ref
+    from . import subjects
+    mask = None
+    try:
+        if (await services.comfy_status(deep=False))["state"] == "connected":
+            [mask] = await comfy.foreground_masks([comfy.stage_input(ref["path"])], f"subj_{j['id']}")
+    except Exception:  # noqa  the picture's background colour is used instead
+        mask = None
+    found = await asyncio.to_thread(subjects.find_subjects, ref["path"], mask)
+    j.setdefault("result", {})
+    if found["count"] < 2:
+        log_line(j, f"Vision check reported several objects or views, but the picture has {found['count']} separate subject(s) "
+                    f"({found['method']}): building it as it is")
+        return ref
+    out = C.UPLOADS / f"{db.uid()}.png"
+    await asyncio.to_thread(subjects.crop_subject, ref["path"], found["subjects"][0]["box"], str(out))
+    name = (json.loads(ref.get("meta") or "{}") if isinstance(ref.get("meta"), str) else (ref.get("meta") or {})).get("name", "picture")
+    a = db.add_asset("upload", out, "image/png", {"name": f"{Path(str(name)).stem}_subject1.png", "isolated_from": ref["id"],
+                                                   "subject": 1, "of": found["count"], "box": list(found["subjects"][0]["box"]),
+                                                   "method": found["method"]})
+    p["_isolated_asset"] = a["id"]
+    p["_isolation"] = {"from_asset": ref["id"], "count": found["count"], "shares": [s["share"] for s in found["subjects"]],
+                       "method": found["method"], "asset": a["id"]}
+    db.save_job(j)
+    msg = (f"The picture shows {found['count']} separate subjects ({found['method']}; the vision check said: "
+           f"{'; '.join(reference_problems(analysis)) or 'several objects'}). Building the largest one only "
+           f"({found['subjects'][0]['share']:.0%} of the subject area); the original picture is kept and the others can be built separately.")
+    await E(0, 0.07, msg)   # the progress event also writes the job log
+    return a
+
+
 def reference_problems(a: dict) -> list[str]:
     """Plain-language problems the vision check found in a reference picture (empty when it looks fine or was not checked)."""
     if not a or a.get("skipped"):
@@ -1413,6 +1460,39 @@ async def reference_cutout(out: Path, ref: Path) -> Path:
         return ref
 
 
+# Share of the game mesh's surface folded over against the generated surface (backend/blender/fold_check.py). Measured 22 Nov 2026:
+# good game meshes 0.02-2.1 % (chests, desk fan, Funko), the user's crumpled rock (decimation fallback) 20.1 %.
+FOLDED_MAX = 0.06
+
+
+async def fold_check(game_glb: Path, high_glb: Path) -> dict:
+    import subprocess
+    import tempfile
+    from .services import find_blender
+    b = find_blender()
+    if not b:
+        raise RuntimeError("3D Engine is not installed")
+    with tempfile.TemporaryDirectory(prefix="ge_fold_") as d:
+        outj = Path(d) / "r.json"
+        await asyncio.to_thread(subprocess.run, [b["exe"], "-b", "--factory-startup", "--python", str(C.BLENDER_SCRIPT.parent / "fold_check.py"), "--",
+                                                 str(game_glb), str(high_glb), str(outj)], capture_output=True, timeout=600, creationflags=0x08000000)
+        r = json.loads(outj.read_text(encoding="utf-8")) if outj.is_file() else {"ok": False, "error": "no result"}
+    if not r.get("ok"):
+        raise RuntimeError(r.get("error") or "fold check failed")
+    return r
+
+
+async def render_previews(out: Path, j: dict | None = None):
+    """preview.png (textured) and preview_wire.png of out/model.glb: the quad rebuild renders them, so a model kept as generated
+    (Generate only, or a rebuild that failed) gets them here."""
+    for png, style in (("preview.png", "textured"), ("preview_wire.png", "wire")):
+        try:
+            await blender.wire(str(out / "model.glb"), str(out / png), 768, style)
+        except Exception as e:  # noqa
+            if j:
+                log_line(j, f"Preview {png} could not be rendered: {type(e).__name__}: {e}"[:300])
+
+
 DERIVED = ("lods", "collision", "history", "parts_front.png", "parts_back.png", "parts_sheet.png", "model_unity.fbx", "model.stl", "model.blend",
            "uv_edges.bin", "unity")
 
@@ -1440,6 +1520,25 @@ async def retopo_into(out: Path, faces: int, tex: int, smooth: int, normal: bool
     except Exception as e:
         shutil.rmtree(tmp, ignore_errors=True)
         return {"error": f"{type(e).__name__}: {e}"}
+    # 22 Nov 2026 (user's rock): QuadriFlow failed three times, the decimation fallback + shrinkwrap folded the surface over itself and
+    # the game mesh came out crumpled (dark creases, slits) while every edge count said closed. Check it against the generated surface
+    # before it replaces anything.
+    hi = out / "highpoly.glb" if (out / "highpoly.glb").is_file() else out / "model.glb"
+    if (rep.get("walls") or {}).get("thin_shell"):
+        rep["fold_check"] = {"skipped": "the generated mesh is a hollow skin: its two walls face apart, so folds cannot be judged against it "
+                                        "(the rebuild reduced it directly, without the voxel step that crumples such meshes)"}
+    elif (tmp / "model.glb").is_file() and hi.is_file():
+        try:
+            fc = await fold_check(tmp / "model.glb", hi)
+            rep["fold_check"] = fc
+            if fc["folded_share"] > FOLDED_MAX:
+                shutil.rmtree(tmp, ignore_errors=True)
+                how = ("the quad rebuild failed and its decimation fallback" if any("decimation" in w for w in rep.get("warnings", []))
+                       else "the rebuild")
+                return {"error": f"the game mesh came out crumpled: {fc['folded_share']:.0%} of its surface is folded over (limit {FOLDED_MAX:.0%}); "
+                                 f"{how} could not follow this shape", "fold_check": fc}
+        except Exception as e:  # noqa  a check that cannot run is reported, not fatal
+            rep.setdefault("warnings", []).append(f"fold check could not run: {type(e).__name__}: {e}"[:200])
     if not promote_now:
         rep["_tmp"] = str(tmp)
         return rep

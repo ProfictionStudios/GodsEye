@@ -1,0 +1,19 @@
+{
+ "file": "E:\\GodsEye\\outputs\\3d-models\\rock_formation\\source\\comfyui_original.glb",
+ "signed_volume_m3_after_merge": 0.000939,
+ "size_m": 1.217,
+ "sampled_faces": 4000,
+ "inward_ray_hits": 3999,
+ "wall_mm_p10_p50_p90": [
+  0.63,
+  0.75,
+  0.97
+ ],
+ "share_walls_under_1pct_of_size": 1.0,
+ "surface_crossings_per_line": {
+  "2": 43,
+  "4": 209,
+  "6": 2,
+  "8": 2
+ }
+}

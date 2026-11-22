@@ -1,0 +1,28 @@
+{
+ "file": "E:\\GodsEye\\outputs\\3d-models\\rock_formation\\source\\comfyui_original.glb",
+ "objects": [
+  {
+   "name": "Mesh_0",
+   "verts": 386554,
+   "faces": 699514,
+   "edges": 1085664,
+   "boundary_edges": 72786,
+   "non_manifold_edges": 0,
+   "wire_edges": 0,
+   "inconsistent_winding_edges": 0,
+   "degenerate_faces": 0,
+   "duplicate_vertices": 36839,
+   "boundary_edges_after_merging_duplicates": 0,
+   "pieces": 517,
+   "largest_pieces_verts": [
+    7443,
+    6491,
+    5546,
+    5408,
+    5242,
+    5105
+   ],
+   "signed_volume": 0.000939
+  }
+ ]
+}

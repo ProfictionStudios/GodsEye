@@ -1,0 +1,18 @@
+{
+ "file": "E:\\GodsEye\\outputs\\3d-models\\test_simple_chest\\source\\comfyui_original.glb",
+ "signed_volume_m3_after_merge": 0.142775,
+ "size_m": 1.4631,
+ "sampled_faces": 4000,
+ "inward_ray_hits": 3997,
+ "wall_mm_p10_p50_p90": [
+  51.54,
+  439.84,
+  693.23
+ ],
+ "share_walls_under_1pct_of_size": 0.023,
+ "surface_crossings_per_line": {
+  "2": 272,
+  "4": 29,
+  "8": 1
+ }
+}

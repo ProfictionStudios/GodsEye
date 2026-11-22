@@ -1,0 +1,65 @@
+# Validation: what is checked, with measured limits
+
+Every check reports a measured value and a limit. There are no invented scores.
+- "Gate": a failure blocks or rejects the result.
+- "Report": the value is recorded and shown, but does not block.
+
+## In the app now (22 Nov 2026)
+
+| Check | Where | Measures | Limit / rule | Kind |
+|---|---|---|---|---|
+| Geometry check after generation | `process.py` `run_process` → `report.geometry` | Pieces, fragments, ground slab, size | `failed` verdict stops the build | Gate |
+| Subject count in the picture | `subjects.find_subjects` (job stage 0) | Separate foreground regions (BiRefNet mask, or the background colour) | 2 or more subjects, and the vision check reports several objects or views: the largest is built | Gate (automatic fix) |
+| Wall thickness of the generated mesh | `process.py` `shell_walls` → `retopo.walls` | Inward ray distance on 2,000 sampled faces | 50% or more of walls under 1% of the model size = hollow skin: no voxel or quad rebuild | Gate (route change) |
+| QuadriFlow result | `process.py` `run_retopo` | Outline kept (front, side, top); surface lost; size kept | Outline at least 85%; surface lost at most 3%; size within 10% | Gate (next attempt or fallback) |
+| Folded surface of the game mesh | `blender/fold_check.py` via `jobs.retopo_into` | Area share of game-mesh faces whose normal opposes the nearest generated surface | Over 6% = game mesh rejected, high poly kept. Skipped for hollow skins | Gate |
+| Closed game mesh | `close_game_mesh`, `part_isolation` | Open and non-manifold edges, fragments | Must be 0, or a voxel rebuild runs (not for hollow skins) | Gate |
+| Final check | `jobs.final_check` | Non-finite vertices, collapsed parts, size vs the generated mesh (15%), thumbnail | Any problem = not registered | Gate |
+| GLB re-import | `blender.verify` | Triangles, vertices, health | Zero triangles = failure | Gate |
+| Render comparison | `jobs.compare_render` (Demon vision) | Shape and colour 1 to 10, plus listed differences | None: the score is the model's opinion, shown as such | Report (AI) |
+| Unity import | `unityverify.py` | Headless Unity import of the package | Errors fail the hand-off | Gate (hand-off) |
+
+## How the fold limit was set (measured 22 Nov 2026)
+
+| Game mesh | Folded share |
+|---|---|
+| `test_simple_chest` | 0.0% |
+| `rock_pillar_game` | 0.0% |
+| `test_restart_chest` | 0.5% |
+| `desk_fan_all_sides_parts` | 0.8% |
+| `funko_single_picture` | 2.1% |
+| `rock_pillar_game` with a 15% region turned inside out (synthetic) | **16.4%** |
+| `rock_formation` before the fix (hollow reference, see note) | 20.1% |
+
+Note: against a hollow skin, every direction has a wall, so this measure cannot judge it. The job skips the gate for skins.
+
+Two alternatives were tried and dropped:
+- A per-edge crease measure (neighbouring normals meeting at more than 120°) read 0% on the crumpled rock, so it cannot detect this defect.
+- A "same-facing surface nearby" refinement read near 0% everywhere, including the crumpled skin.
+
+## How the hollow-skin limit was set
+
+Walls under 1% of the model size:
+
+| Generated mesh | Share of thin walls |
+|---|---|
+| `rock_formation` | 100% (99.9% in the job) |
+| `funko_single_picture` | 9.7% |
+| `test_simple_chest` | 2.3% |
+| `rock_pillar` | 0% |
+
+The limit is 50%.
+
+## Planned (Batch 4 and later)
+
+Per-version inspection report with:
+- boundary, non-manifold and duplicate counts;
+- degenerate faces; inconsistent winding;
+- components with their volumes; self-intersections (BVH overlap);
+- silhouette difference against the source and the reference views;
+- polygon distribution;
+- UV overlap and stretch (Batch 6);
+- texture map sizes and validity (Batch 7);
+- export round-trip compare (Batch 9).
+
+Watertightness is required only for the 3D-print target. For game assets, unintended gaps are checked instead (open edges not on a declared open part).

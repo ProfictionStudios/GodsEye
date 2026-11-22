@@ -1,0 +1,19 @@
+{
+ "file": "E:\\GodsEye\\outputs\\3d-models\\funko_single_picture\\source\\comfyui_original.glb",
+ "signed_volume_m3_after_merge": 0.09581,
+ "size_m": 1.1872,
+ "sampled_faces": 4000,
+ "inward_ray_hits": 4000,
+ "wall_mm_p10_p50_p90": [
+  12.29,
+  299.27,
+  544.02
+ ],
+ "share_walls_under_1pct_of_size": 0.097,
+ "surface_crossings_per_line": {
+  "2": 217,
+  "4": 42,
+  "6": 9,
+  "8": 3
+ }
+}

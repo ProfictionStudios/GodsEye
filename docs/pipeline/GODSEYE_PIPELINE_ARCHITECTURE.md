@@ -1,0 +1,182 @@
+# God's Eye 3D Asset Pipeline: architecture and plan
+
+Written 22 Nov 2026 (Batch 1). This plan builds on what God's Eye already has: it is not a rewrite.
+- Facts about Tripo: [GODSEYE_TRIPO_RESEARCH.md](GODSEYE_TRIPO_RESEARCH.md).
+- The hole defect: [GODSEYE_HOLE_DIAGNOSIS.md](GODSEYE_HOLE_DIAGNOSIS.md).
+
+## 1. What exists today (audited 22 Nov 2026)
+
+**Machine:** RTX 3090 (24 GB), Ryzen 9 5950X, 64 GB RAM, Blender 5.3, ComfyUI 0.45.6, Ollama.
+
+**Installed and present**
+
+| Kind | Models |
+|---|---|
+| LLM (Ollama) | `qwen3.8:27b` (reasoning and vision, called "Demon"), `qwen3.6:27b` (coding), `qwen3.6:35b`, `qwen3.5:27b`, `qwen3.5:9b`, `qwen3-embedding:0.6b` |
+| 3D generation (ComfyUI) | TRELLIS.2 + Pixal3D (single-view default), Pixal3D multi-view, Hunyuan3D 2.0 multi-view (multi-view default), TripoSG, Stable Fast 3D, Hi3DGen |
+| 3D texturing | Hunyuan3D 2.1 PBR paint |
+| Images | MiniMax H3 (text-to-image, edit, video), Z-Image Turbo, BiRefNet (cutout), MoGe (field of view) |
+
+Not fully installed: Hunyuan3D 2.0, Hunyuan3D 2.1 (shape), Hunyuan3D 2.0 mv turbo, TripoSplat.
+
+**Code (backend `app/`)**
+
+| Area | Modules |
+|---|---|
+| Jobs and queue | `jobs.py` (1,800 lines): staged builds in `.staging`, checkpoint `_resume`, `.failed` folder, per-job log |
+| Blender | `blender.py` plus `blender/process.py` (about 4,000 lines): process, retopo, verify, edit, carve, silhouettes, export pack |
+| Multi-view and references | `refstudio.py`, `allsides/*` (generation, approval, correction, quality, carving, reconstruction, partsroute), `views3d.py` |
+| Parts | `components.py`, parts split in `process.py` |
+| Export and engines | `exportstudio.py`, `unitypkg.py`, `unityverify.py`, `unitycheck.py`, Blender MCP hand-off |
+| Rigging and animation | `anim/*` (Mesh2Motion, `blender_rig`, MoMask text-to-motion, RGB mocap, multicam) |
+| Orchestration | `core/*`: agent platform, orchestrator plus 7 agents, task routing (`aimanager/taskrouting.py`) |
+
+**Persistence**
+
+`E:\GodsEye\database\godseye.db`:
+- `assets` (454), `jobs` (471, with `params._resume` checkpoints);
+- `core_tasks`, `core_steps` (with `acceptance`, `evidence`, `verdict`, `checkpoint`), `core_events`, `core_approvals`, `core_notes`.
+
+`E:\GodsEye\projects\projects.db` (All Sides memory):
+- `projects`;
+- `images` (versions with `parent_id`, `sha256`, `prompt`, `model`, `settings`, `seed`, `checks`);
+- `slots` (`current_id`, `approved_id`, `status`);
+- `events`, `instructions`, `summaries`.
+
+On disk: each model folder holds `source/comfyui_original.glb` (never overwritten), `highpoly.glb`, the game mesh, textures, and `report.json`.
+
+## 2. Tripo stages mapped to God's Eye
+
+| Stage | Exists now | Gap | Batch |
+|---|---|---|---|
+| 0. Asset project and spec | All Sides `projects` plus `instructions` and `summaries`; core tasks | No asset spec (category, target, budget, rig, segmentation); no single project spanning all stages | 2 |
+| 1. Reference preparation | Upload; BiRefNet cutout; H3 image generation and edit; Reference Studio; All Sides six views with versions, approval and compare; **subject isolation (new)** | T-pose and extraction templates; a cutout splitting several subjects in the UI; consistency warning before generation; upscale | 3 |
+| 2a. HD generation | TRELLIS.2 + Pixal3D, Hunyuan3D 2.0 mv, Hi3DGen; raw source kept; **Generate only (new)** | Variant comparison; per-version records | 3 |
+| 2b. Smart Mesh | Not available locally: no installed generator outputs native low-poly topology | Optional Tripo P2 provider; local candidates must be evaluated, and a download needs the user's yes | 3 |
+| 3. Inspection and QC | Viewer: wire edges, LODs, collision, game-ready badge; geometry verdict; final check; Demon render comparison; **fold gate and wall thickness (new)** | Hologram, normals and face-orientation view; a stats panel listing every measure; deterministic check report per version | 4 |
+| 4. Repair and completion | `clean_geometry`, `close_game_mesh` (fragments, hole fill, normals), voxel rebuild; **hollow-skin path (new)** | Repair workspace with per-defect operations and before/after measurement; rollback; AI completion (none installed locally) | 4 |
+| 5. Segmentation | Split by material and connectivity, Demon naming, components, All Sides parts route | Semantic Simple / Balanced / Detailed; part completion (Quick Cap); hide, isolate, merge and split in the UI | 5 |
+| 6. Retopology | QuadriFlow with outline and surface checks, decimation fallback, LODs | Separate stage with its own versions; triangle vs quad choice; symmetry | 6 |
+| 7. UV | Smart project plus pack, `uv_edges.bin`, UV texture checks | Overlap and stretch metrics; 2D UV view; UV versions | 6 |
+| 8. Texture | Bake from high poly (colour, normal, roughness, metallic, AO, 1K to 8K); projection from the picture; Hunyuan3D 2.1 paint installed | **Textures are still made during the rebuild.** The mesh-first rule needs an explicit Generate Textures step; region edits; texture versions tied to geometry and UV versions | 7 |
+| 9. Rig and animation | Anim Studio: Mesh2Motion rig, MoMask text-to-motion, mocap | Joint deformation test before "rigged"; skeleton presets | 8 |
+| 10. Export | GLB, FBX, OBJ, STL, blend; Unity URP / HDRP packages with import check; Blender hand-off | USD / USDZ / 3MF; Unreal path check; round-trip compare for every format | 9 |
+
+## 3. Target architecture
+
+```
+UI: 3D Asset Pipeline workspace (stage list, buttons, viewer, validation, history)
+        |
+API: /api/pipeline/... (projects, versions, stage runs, approvals)
+        |
+Stage runner (state machine, resumable) --- Context compiler -> Qwen (plan / interpret / summarise only)
+        |                                          |
+Providers per capability                    Validators
+  local: ComfyUI workflows,                   deterministic: Blender audits (topology, walls, folds,
+         Blender (process.py modes),                         silhouettes, UV, textures, export re-import)
+         Anim Studio                          AI: Demon render comparison
+  optional: Tripo API (off by default)        user: approve / reject / retry / restore
+        |
+Store: projects.db (SQLite metadata) + files under E:\GodsEye\projects\<id>\ (the real source of truth)
+```
+
+### 3.1 Store (Batch 2): extend `projects.db`; do not start a second database
+
+New tables:
+- `asset_specs`:
+  - `project_id`, `name`, `category`, `input_mode`, `target` (render, game, animation, print, general);
+  - `topology`, `poly_budget`, `texture`, `segmentation`, `rig`;
+  - `spec_json` (made once by Qwen and confirmed by the user);
+  - `created`.
+- `asset_versions`:
+  - `id`, `project_id`, `stage`, `kind` (reference, hd_mesh, prod_mesh, repaired_mesh, part, uv, texture_set, rig, animation, export);
+  - `parent_id`, `inputs_json` (version ids), `files_json` (relative paths plus SHA-256);
+  - `provider`, `model`, `settings_json`, `prompt`;
+  - `status`, `validation_id`, `approved`, `created`, `updated`.
+  - A texture version stores `geometry_version` and `uv_version`.
+- `stage_runs`:
+  - `id`, `project_id`, `stage`, `state`, `attempt`;
+  - `input_versions`, `output_versions`, `job_id`;
+  - `error`, `started`, `finished`.
+- `validations`:
+  - `id`, `version_id`, `kind` (deterministic, ai, user), `checks_json` (each check: measured value, limit, pass or fail), `created`.
+
+Files live in `projects/<id>/<stage>/<version>/`. Nothing in an approved version is ever overwritten; a change makes a new version.
+
+### 3.2 State machine (Batch 2)
+
+- Normal path: `PENDING → RUNNING → VALIDATING → PASSED → WAITING_FOR_USER → APPROVED`.
+- Failure: `RUNNING → FAILED → RETRY_REQUIRED`.
+- Blocked: `PENDING → BLOCKED`, when an input version is missing or unapproved.
+
+The state is written to SQLite on every transition. On startup, runs left in `RUNNING` are re-attached to their job, or set to `RETRY_REQUIRED`, using the same checkpoint idea as `jobs._resume`.
+
+Invalidation:
+- a new geometry version marks its UV and texture descendants `stale`;
+- a new UV version marks its textures `stale`.
+They are never deleted.
+
+### 3.3 Providers (Batch 2, then filled per batch)
+
+One small interface per capability:
+- `available() -> {ok, missing}`
+- `run(inputs: list[version], settings) -> outputs`
+- `describe() -> {provider, model, version}`
+
+Capabilities:
+- `image_prep`, `multiview`, `reconstruct_hd`, `reconstruct_prod`;
+- `complete`, `segment`, `retopo`, `uv`, `texture`;
+- `rig`, `motion`, `export`.
+
+Local adapters wrap the existing functions: `comfy.run_workflow`, `blender.retopo`, `process.py` modes, `anim/*`.
+
+The **Tripo adapter** (Batch 3 or later):
+- the key is DPAPI-encrypted in `E:\GodsEye\secrets`, as other keys are;
+- it is off by default and refused in local-only mode;
+- it shows credits per task;
+- it downloads outputs at once, because URLs expire in 5 minutes.
+
+No silent provider fallback: a fallback only runs when the user has switched it on.
+
+### 3.4 Qwen's role (Batch 2)
+
+Qwen plans, prepares settings, interprets validation results and writes the stage summary.
+
+It never certifies geometry: only Blender measurements can pass a geometry check.
+
+The **context compiler** builds each request from:
+- the stage;
+- the asset spec;
+- the input version's summary and files (images passed as files);
+- the previous stage's summary;
+- the relevant validation results;
+- the required output and constraints.
+
+The conversation history is never sent. Summaries are stored in the existing `summaries` table.
+
+### 3.5 Validation gates (Batch 4)
+
+Each stage has deterministic checks, recorded with measured value and limit. See [GODSEYE_PIPELINE_VALIDATION.md](GODSEYE_PIPELINE_VALIDATION.md) for the list and the measured thresholds.
+
+A failed gate blocks the next stage until the user repairs it, retries it, or explicitly overrides it. An override is recorded.
+
+### 3.6 UI (Batches 2 to 9)
+
+A "3D Asset Pipeline" view inside the existing 3D page; the current New model / library / model views stay.
+- One row per stage: status, provider and model, parameters, Execute, real progress (job events), output, validation, Retry, Approve, previous versions.
+- **Generate Textures** stays disabled until the geometry and UV gates have passed (Batch 7).
+
+## 4. Batches
+
+| Batch | Delivers | Done when (tests) |
+|---|---|---|
+| 1 | Audit, Tripo research, hole diagnosis and fix, architecture docs | Research and diagnosis docs; rebuilt rock without holes; isolation job verified; pytest passes |
+| 2 | `projects.db` tables, version store, stage runner and state machine, provider interface, context compiler, `/api/pipeline` | Unit tests for transitions, invalidation and resume after restart (Test D: kill the backend mid-run, restart, same state and files) |
+| 3 | Reference stage (isolation and consistency warning in the UI, templates through H3 edit), HD generation as versions, variants, optional Tripo provider | Two variants generated and compared; original references and raw meshes stored with SHA-256 |
+| 4 | Inspection report per version (all measures), repair operations with before/after measurement and rollback, gate | Test C: a defective mesh is detected, the original is kept, the repair is measured, and a worse repair is rolled back |
+| 5 | Segmentation modes, Quick Cap part completion, part operations | Every part a closed volume (measured), or labelled open |
+| 6 | Retopo and UV as their own stages, overlap and stretch metrics | Silhouette and thin-feature check after retopo; UV metrics recorded |
+| 7 | Explicit texture stage (bake or Hunyuan3D 2.1 paint), texture versions, region edits | Test E: texture regeneration leaves geometry and UV hashes unchanged |
+| 8 | Rig check, rig, joint deformation test, motion preview | A rig counts as passed only after measured joint deformation |
+| 9 | Export formats, Unity, Unreal and Blender paths, round-trip compare | Test G: dimensions, triangles, materials, maps, hierarchy, skeleton and clips match after re-import |
+| 10 | End-to-end regression A to G | All seven tests pass on this PC |
