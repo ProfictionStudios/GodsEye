@@ -910,24 +910,32 @@ async def _build_model3d(j: dict, off: int = 0, base: float = 0.0):
     if not ref or not Path(ref["path"]).is_file():
         raise RuntimeError("The reference image is no longer available")
 
+    # "Generate only" (22 Nov 2026, user request): the 3D generator's mesh exactly as it came out. No picture analysis, no smoothing,
+    # no carving, no quad rebuild or texture bake, no comparison; Blender only checks it and renders the previews.
+    raw_only = bool(p.get("raw_only"))
     # ---- Stage: Demon analysis
-    if p.get("_analysis") and not p["_analysis"].get("skipped"):
-        analysis = p["_analysis"]            # text-to-3D already checked this picture
+    if raw_only:
+        analysis, problems, ref_mats = {"skipped": "Generate only: no picture analysis"}, [], None
+        await E(0, 0.1, "Generate only: the 3D generator's mesh is kept as it comes out (no analysis, smoothing, quad rebuild or bake)",
+                result={**(j.get("result") or {}), "analysis": analysis, "reference_problems": problems})
     else:
-        await E(0, 0.02, "Demon is analysing and checking the reference image")
+        if p.get("_analysis") and not p["_analysis"].get("skipped"):
+            analysis = p["_analysis"]            # text-to-3D already checked this picture
+        else:
+            await E(0, 0.02, "Demon is analysing and checking the reference image")
+            await gpu_prepare("llm")
+            check(j)
+            try:
+                analysis = await analyse_image(ref["path"], p.get("prompt", ""))
+            except Exception as e:
+                analysis = {"skipped": f"analysis failed: {type(e).__name__}: {e}"}
+        problems = reference_problems(analysis)
+        await E(0, 0.08, "Demon is listing the materials in the picture (for metallic and roughness maps)")
         await gpu_prepare("llm")
-        check(j)
-        try:
-            analysis = await analyse_image(ref["path"], p.get("prompt", ""))
-        except Exception as e:
-            analysis = {"skipped": f"analysis failed: {type(e).__name__}: {e}"}
-    problems = reference_problems(analysis)
-    await E(0, 0.08, "Demon is listing the materials in the picture (for metallic and roughness maps)")
-    await gpu_prepare("llm")
-    ref_mats = await reference_materials(ref["path"], analysis.get("object_type") or p.get("prompt", ""))
-    await E(0, 0.1, (f"Analysis complete ({analysis['model']})" if analysis.get("model") and not analysis.get("skipped")
-                     else f"Analysis skipped: {analysis.get('skipped')}") + (f" · check: {'; '.join(problems)}" if problems else ""),
-            result={**(j.get("result") or {}), "analysis": analysis, "reference_problems": problems})
+        ref_mats = await reference_materials(ref["path"], analysis.get("object_type") or p.get("prompt", ""))
+        await E(0, 0.1, (f"Analysis complete ({analysis['model']})" if analysis.get("model") and not analysis.get("skipped")
+                         else f"Analysis skipped: {analysis.get('skipped')}") + (f" · check: {'; '.join(problems)}" if problems else ""),
+                result={**(j.get("result") or {}), "analysis": analysis, "reference_problems": problems})
 
     # ---- checkpoint: a retried build whose earlier run already generated its mesh continues from that mesh (no new generation)
     ck = p.get("_resume") or {}
@@ -1063,7 +1071,7 @@ async def _build_model3d(j: dict, off: int = 0, base: float = 0.0):
         # (six-view match 59%, Demon "completely broken"). Uncarved, the same mesh rebuilt as clean quads.
         carve_rep = {"skipped": "not carved: Hunyuan3D is built from the views already, and carving opens its surface"}
         views_info["carve"] = carve_rep
-    elif p.get("carve_views"):   # All Sides: every approved view (top and bottom too) trims the generated mesh to its outline
+    elif p.get("carve_views") and not raw_only:   # All Sides: every approved view (top and bottom too) trims the generated mesh to its outline
         from .allsides import carving
         given_c = {v: db.get_asset(a)["path"] for v, a in p["carve_views"].items() if a and db.get_asset(a)}
         await E(2, 0.71, f"3D Engine: carving the mesh with the {len(given_c)} approved views (visual hull)")
@@ -1081,8 +1089,8 @@ async def _build_model3d(j: dict, off: int = 0, base: float = 0.0):
             carve_rep = {"error": f"{type(e).__name__}: {e}"[:400]}
         if views_info is not None:
             views_info["carve"] = carve_rep
-    await E(2, 0.72, "3D Engine: geometry check, repair and export")
-    report = await blender.process(str(src_mesh), str(out), int(p.get("smooth", DEFAULT_SMOOTH)))
+    await E(2, 0.72, "3D Engine: geometry check and previews (the mesh is kept as generated)" if raw_only else "3D Engine: geometry check, repair and export")
+    report = await blender.process(str(src_mesh), str(out), 0 if raw_only else int(p.get("smooth", DEFAULT_SMOOTH)))
     geo = report.get("geometry") or {}
     if geo.get("verdict") == "failed":   # do not hand over a broken mesh as a finished model
         (out / "geometry_check_failed.json").write_text(json.dumps({"geometry": geo, "analysis": analysis, "views": views_info}, indent=2), encoding="utf-8")
@@ -1093,10 +1101,21 @@ async def _build_model3d(j: dict, off: int = 0, base: float = 0.0):
     await E(2, 0.76, "Geometry check: " + geo.get("verdict", "?") + (" (" + "; ".join(geo.get("reasons", [])) + ")" if geo.get("reasons") else "")
             + (f" · removed {', '.join(k.replace('_', ' ') for k, v in geo.get('removed', {}).items() if v)}" if any((geo.get("removed") or {}).values()) else ""))
 
+    if raw_only:   # the model is the generator's own GLB, byte for byte (the previews above come from the checked copy)
+        shutil.copyfile(src_mesh, out / "model.glb")
+        report["generate_only"] = {"model": "the 3D generator's GLB, unchanged", "source": str(src_mesh.name)}
+        log_line(j, "Generate only: model.glb is the 3D generator's output, unchanged")
+        await E(3, 0.83, "Generate only: rendering the previews of the unchanged model (no quad rebuild or texture bake)")
+        for png, style in (("preview.png", "textured"), ("preview_wire.png", "wire")):   # the quad rebuild renders these otherwise
+            try:
+                await blender.wire(str(out / "model.glb"), str(out / png), 768, style)
+            except Exception as e:  # noqa
+                log_line(j, f"Preview {png} could not be rendered: {type(e).__name__}: {e}"[:300])
+
     # ---- Stage: game-ready quad mesh + baked textures (the high poly stays next to it as highpoly.glb)
     check(j)
     retopo = None
-    if p.get("retopo", True):
+    if p.get("retopo", True) and not raw_only:
         faces = (int(p["faces"]) if p.get("faces") else blender.POLY_BUDGETS.get(str(p.get("budget") or quality_modes.get("budget")), 6000))
         await E(3, 0.8, f"3D Engine: rebuilding as clean quads (about {faces:,} faces) and baking the textures")
         retopo = await retopo_into(out, faces, int(p.get("tex") or quality_modes.get("tex")), int(p.get("smooth", DEFAULT_SMOOTH)), bool(p.get("normal", True)), str(p.get("colors", "auto")),
@@ -1129,7 +1148,7 @@ async def _build_model3d(j: dict, off: int = 0, base: float = 0.0):
     # ---- quality: does the finished model look like the reference? (a vision model compares a straight-on render with it)
     similarity = None
     front_ref = out / "views" / "front.png" if views_info else next(iter(sorted(out.glob("reference.*"))), None)
-    if (out / "preview_front.png").is_file() and front_ref:
+    if not raw_only and (out / "preview_front.png").is_file() and front_ref:
         await E(4, 0.95, "Demon is comparing the model with the reference picture")
         await gpu_prepare("llm")
         similarity = await compare_render(str(front_ref), str(out / "preview_front.png"), analysis.get("object_type") or p.get("prompt", ""),
@@ -1139,7 +1158,7 @@ async def _build_model3d(j: dict, off: int = 0, base: float = 0.0):
     meta = {"name": out.name, "dir": str(out), "analysis": analysis, "report": report, "verify": ver, "textures": tex,
             "final_check": {"ok": True, "problems": [], "time": time.time()}, "carve": carve_rep,
             "comfy_seconds": res["seconds"], "reference": ref["id"], "geometry": geo, "views": views_info, "mode": "multi-view" if multi else "single-view",
-            "similarity": similarity, "reference_problems": problems, "reference_materials": ref_mats}
+            "similarity": similarity, "reference_problems": problems, "reference_materials": ref_mats, "generate_only": raw_only}
     if p.get("design"):
         meta["design"] = p["design"]
     if retopo:

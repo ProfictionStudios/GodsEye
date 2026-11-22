@@ -494,8 +494,9 @@ class Model3DJob(BaseModel):
     message_id: str | None = None
     smooth: int = jobs.DEFAULT_SMOOTH  # surface smoothing level 0-3
     retopo: bool = True              # rebuild as a clean quad mesh for games (keeps the high poly as highpoly.glb)
-    budget: str = "medium"           # low 2k | medium 6k | high 15k | ultra 30k quad faces
-    tex: int = 2048                  # baked texture size
+    raw_only: bool = False           # Generate only: keep the 3D generator's mesh as it came out (no analysis, smoothing, quad rebuild or bake)
+    budget: str = ""                 # "" = the quality mode's (Ultra: 30k) | low 2k | medium 6k | high 15k | ultra 30k quad faces
+    tex: int = 0                     # 0 = the quality mode's (Ultra: 4096) | baked texture size
     normal: bool = True              # bake a normal map from the high poly
     colors: str = "auto"             # auto | picture (project the reference image) | generator
     views: str = "auto"              # auto (multi-view when installed) | multi | single
@@ -558,8 +559,9 @@ class Prompt3DJob(BaseModel):
     message_id: str | None = None
     smooth: int = jobs.DEFAULT_SMOOTH
     retopo: bool = True              # rebuild as a clean quad mesh for games (keeps the high poly as highpoly.glb)
-    budget: str = "medium"           # low 2k | medium 6k | high 15k | ultra 30k quad faces
-    tex: int = 2048                  # baked texture size
+    raw_only: bool = False           # Generate only: keep the 3D generator's mesh as it came out (no analysis, smoothing, quad rebuild or bake)
+    budget: str = ""                 # "" = the quality mode's (Ultra: 30k) | low 2k | medium 6k | high 15k | ultra 30k quad faces
+    tex: int = 0                     # 0 = the quality mode's (Ultra: 4096) | baked texture size
     normal: bool = True              # bake a normal map from the high poly
     colors: str = "auto"             # auto | picture (project the reference image) | generator
     views: str = "auto"              # auto (multi-view when installed) | multi | single

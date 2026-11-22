@@ -16,7 +16,9 @@ const BUDGETS = [["low", "Low", "about 2,000 quads, mobile / background props"],
 const SMOOTH = ["Off", "Light", "Medium", "Strong"];
 const COLORS = [["auto", "Auto"], ["picture", "From the picture"], ["generator", "From the 3D generator"]] as const;
 interface GameOpts { budget: string; tex: number; smooth: number; normal: boolean; colors: string; parts: string }
-const DEFAULT_OPTS: GameOpts = { budget: "medium", tex: 2048, smooth: 2, normal: true, colors: "auto", parts: "auto" };
+// budget "" and tex 0 = follow the quality mode (header). Until 22 Nov 2026 this page sent "medium" / 2K, which overrode ULTRA (30k / 4K).
+const DEFAULT_OPTS: GameOpts = { budget: "", tex: 0, smooth: 2, normal: true, colors: "auto", parts: "auto" };
+type QMode = { label: string; budget: string; tex: number };
 const VIEWS: [ViewDir, string, string][] = [["front", "Front", "1"], ["back", "Back", "Ctrl+1"], ["left", "Left", "Ctrl+3"], ["right", "Right", "3"], ["top", "Top", "7"], ["bottom", "Bottom", "Ctrl+7"]];
 
 function Section({ title, children, right }: { title: string; children: React.ReactNode; right?: React.ReactNode }) {
@@ -32,22 +34,27 @@ const Row = ({ k, v }: { k: string; v: React.ReactNode }) => (
 );
 
 /** The game-mesh options, shared by "New model" and "Modify". */
-function GameOptions({ o, set }: { o: GameOpts; set: (o: GameOpts) => void }) {
+function GameOptions({ o, set, qmode }: { o: GameOpts; set: (o: GameOpts) => void; qmode?: QMode | null }) {
+  const budgets: ReadonlyArray<readonly [string, string, string]> = qmode !== undefined
+    ? [["", "Mode", qmode ? `follows the quality mode: ${qmode.label} (${BUDGETS.find((b) => b[0] === qmode.budget)?.[2] ?? qmode.budget}, ${qmode.tex / 1024}K textures)` : "follows the quality mode"], ...BUDGETS]
+    : BUDGETS;
   return (
     <div className="space-y-3 text-xs">
       <div>
         <div className="label mb-1.5">Polygon budget</div>
-        <div className="grid grid-cols-4 gap-1">
-          {BUDGETS.map(([k, l]) => (
-            <button key={k} onClick={() => set({ ...o, budget: k })} className={`rounded-lg border px-2 py-1.5 transition-colors ${o.budget === k ? "border-gold bg-gold/10 text-ink" : "border-line text-mute hover:text-ink"}`}>{l}</button>
+        <div className={`grid gap-1 ${budgets.length > 4 ? "grid-cols-5" : "grid-cols-4"}`}>
+          {budgets.map(([k, l]) => (
+            <button key={k || "mode"} onClick={() => set({ ...o, budget: k, ...(k === "" ? { tex: 0 } : {}) })} className={`rounded-lg border px-2 py-1.5 transition-colors ${o.budget === k ? "border-gold bg-gold/10 text-ink" : "border-line text-mute hover:text-ink"}`}>{l}</button>
           ))}
         </div>
-        <div className="mt-1 text-[11px] text-faint">{BUDGETS.find((b) => b[0] === o.budget)?.[2]}</div>
+        <div className="mt-1 text-[11px] text-faint">{budgets.find((b) => b[0] === o.budget)?.[2]}</div>
       </div>
       <div className="flex items-center justify-between gap-2"><span className="text-mute">Surface smoothing</span>
         <select className="field !w-auto !py-1 !pl-2.5 text-xs" value={o.smooth} onChange={(e) => set({ ...o, smooth: +e.target.value })}>{SMOOTH.map((s, i) => <option key={s} value={i}>{s}</option>)}</select></div>
       <div className="flex items-center justify-between gap-2"><span className="text-mute">Texture size</span>
-        <select className="field !w-auto !py-1 !pl-2.5 text-xs" value={o.tex} onChange={(e) => set({ ...o, tex: +e.target.value })}>{[1024, 2048, 4096, 8192].map((t) => <option key={t} value={t}>{t / 1024}K{t === 8192 ? " (slow, large files)" : ""}</option>)}</select></div>
+        <select className="field !w-auto !py-1 !pl-2.5 text-xs" value={o.tex} onChange={(e) => set({ ...o, tex: +e.target.value })}>
+          {qmode !== undefined && <option value={0}>Quality mode{qmode ? ` (${qmode.tex / 1024}K)` : ""}</option>}
+          {[1024, 2048, 4096, 8192].map((t) => <option key={t} value={t}>{t / 1024}K{t === 8192 ? " (slow, large files)" : ""}</option>)}</select></div>
       <div className="flex items-center justify-between gap-2"><span className="text-mute">Colours</span>
         <select className="field !w-auto !py-1 !pl-2.5 text-xs" value={o.colors} onChange={(e) => set({ ...o, colors: e.target.value })}>{COLORS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
       <label className="flex cursor-pointer items-center justify-between gap-2"><span className="text-mute">Normal map (keeps fine detail)</span><Toggle on={o.normal} onChange={(v) => set({ ...o, normal: v })} label="Normal map" /></label>
@@ -291,6 +298,13 @@ export default function ThreeDGenerator() {
   const [instr, setInstr] = useState("");
   const [cands, setCands] = useState(1);
   const [newOpts, setNewOpts] = useState<GameOpts>(DEFAULT_OPTS);
+  const [qmode, setQmode] = useState<QMode | null>(null);   // the header's quality mode, shown as the default budget
+  useEffect(() => {
+    const load = () => fetch("/api/quality-modes").then((r) => r.json()).then((m) => setQmode(m.modes?.[m.current] ?? null)).catch(() => {});
+    load();
+    const t = setInterval(load, 5000);   // the header switch can change it at any time
+    return () => clearInterval(t);
+  }, []);
   const [handoff, setHandoff] = useState({ unity: false, blender: false });   // after the model: Unity package + check, open in Blender
   const [modOpts, setModOpts] = useState<GameOpts>(DEFAULT_OPTS);
   const [mvReady, setMvReady] = useState(false);
@@ -402,13 +416,15 @@ export default function ThreeDGenerator() {
     try { const a = await api.upload(f); setFile({ id: a.id, url: a.url, name: a.name }); } catch (e: any) { setErr(e.message); } finally { setUpl(false); }
   };
 
-  const generate = async () => {
+  const generate = async (rawOnly = false) => {
     if (src === "image" && !file) return;
     if (src === "prompt" && instr.trim().length < 3) return;
     setErr(null);
     try {
-      const game = { retopo: true, budget: newOpts.budget, tex: newOpts.tex, normal: newOpts.normal, colors: newOpts.colors, smooth: newOpts.smooth, views: viewMode, parts: newOpts.parts,
-        deliver: { ...(handoff.unity ? { unity: "auto" } : {}), ...(handoff.blender ? { blender: true } : {}) } };
+      // rawOnly ("Generate only"): the 3D generator's mesh as it comes out; no analysis, smoothing, quad rebuild, bake or hand-off
+      const game = rawOnly ? { retopo: false, raw_only: true, smooth: 0, views: viewMode }
+        : { retopo: true, budget: newOpts.budget, tex: newOpts.tex, normal: newOpts.normal, colors: newOpts.colors, smooth: newOpts.smooth, views: viewMode, parts: newOpts.parts,
+          deliver: { ...(handoff.unity ? { unity: "auto" } : {}), ...(handoff.blender ? { blender: true } : {}) } };
       const view_assets = Object.fromEntries(Object.entries(extra).filter(([, v]) => v).map(([k, v]) => [k, v!.id]));
       const j = src === "prompt"
         ? await api.prompt3dJob({ prompt: instr, candidates: cands, name: name || undefined, ...game })
@@ -524,7 +540,7 @@ export default function ThreeDGenerator() {
             </div>
             <div className="card fadeup p-5" style={{ animationDelay: ".05s" }}>
               <div className="mb-3 text-[15px] font-medium">Game mesh</div>
-              <GameOptions o={newOpts} set={setNewOpts} />
+              <GameOptions o={newOpts} set={setNewOpts} qmode={qmode} />
               <div className="mt-3 space-y-2 border-t border-line pt-3 text-xs">
                 <div className="label">When it is done</div>
                 <label className="flex cursor-pointer items-center justify-between gap-2"><span className="text-mute">Unity package + import check (pipeline of your latest Unity project)</span><Toggle on={handoff.unity} onChange={(v) => setHandoff({ ...handoff, unity: v })} label="Unity package" /></label>
@@ -532,10 +548,14 @@ export default function ThreeDGenerator() {
               </div>
               <div className="mt-4 space-y-2">
                 {missing3d.length > 0 && <div className="rounded-lg border border-warn/30 bg-warn/10 px-3 py-2 text-xs text-warn">Missing models: {missing3d.map((m: any) => m.file).join(", ")}</div>}
-                <button className="btn btn-gold w-full justify-center !py-2.5 text-sm" disabled={(src === "image" ? !file : instr.trim().length < 3) || running || missing3d.length > 0} onClick={generate}>
+                <button className="btn btn-gold w-full justify-center !py-2.5 text-sm" disabled={(src === "image" ? !file : instr.trim().length < 3) || running || missing3d.length > 0} onClick={() => generate(false)}>
                   {running ? <><Loader2 size={15} className="animate-spin" /> Generating…</> : <><Sparkles size={15} /> Generate 3D model</>}
                 </button>
                 <div className="text-center text-[11px] text-faint">{viewMode === "multi" ? `About ${8 + (3 - SIDES.filter((s) => extra[s]).length)} to 12 minutes on the RTX 3090 (each missing view takes about a minute to draw).` : "About 6 to 8 minutes on the RTX 3090."}</div>
+                <button className="btn w-full justify-center !py-2 text-[13px]" disabled={(src === "image" ? !file : instr.trim().length < 3) || running || missing3d.length > 0} onClick={() => generate(true)}
+                  title="The 3D generator's model exactly as it comes out: no analysis, smoothing, quad rebuild or texture bake">
+                  <Box size={14} /> Generate only (no processing)</button>
+                <div className="text-center text-[11px] text-faint">The generator's own high-poly mesh and textures, unchanged{viewMode === "multi" ? " (the multi-view model may give a shape without colours: colours come from the views during processing)" : ""}. Faster; you can still rebuild it as a game mesh later.</div>
                 {err && <div className="rounded-lg border border-bad/30 bg-bad/10 px-3 py-2 text-xs text-bad">{err}</div>}
               </div>
             </div>
