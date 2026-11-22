@@ -1,5 +1,35 @@
 # Test results
 
+## Batch 3 (22 Nov 2026)
+
+| Test | Where | Result |
+|---|---|---|
+| Backend suite | `backend/tests` | **224 passed**: 218 before, plus 6 new pipeline tests |
+| Subject picker: subject 2 gives the right rock's crop; subject 3 fails with "does not exist" and needs a retry | test | Pass |
+| Multi-view set: roles stored per view; a shorter left view fails the scale check as reported (not blocking); top is "stored only" | test | Pass |
+| HD mesh from a multi-view reference sends only `left` (top never sent) with views = multi | test | Pass |
+| `variants: 2` through the API → 2 runs with different jobs; variants refused (400) for the Reference stage; project detail shows both runs | test (FastAPI TestClient) | Pass |
+| Tripo off by default, available after enabling with a key, refused in local-only mode; the key never appears in the status | test (settings and secrets faked) | Pass |
+| Tripo P2 against a fake Tripo server: exact request body, Bearer header, 110 credits recorded, `prod_mesh` version stored; the job keeps `tripo_task`; the key is not in the job; a retry polls the task with no upload and no new task | test | Pass |
+| Type-check and build | `npx tsc --noEmit`, `npm run build` | Clean |
+
+### Clicked through in the browser (built-in browser, real backend)
+1. 3D models → **Asset Pipeline** opened with the project list.
+2. "Pillar rock (live test)": the spec card shows Qwen's spec. Stage rows show the reference (Approved) and HD mesh (Waiting for approval) with run history and checks.
+   - **Inspect in 3D** loaded HD mesh v1 from the project store (three.js: 698,904 triangles, 0.640 × 0.921 × 0.672 m).
+   - **Approve** moved the run to Approved. Textures is now blocked only by "no approved uv yet". The GENERATE TEXTURES button is shown and disabled.
+   - Tripo shows "(cannot run)" with its reason.
+3. **New asset** form → "Rock sheet picker test" created with the game workflow.
+4. Reference: the two-view rock picture was uploaded.
+   - "2 separate subjects found (BiRefNet mask)" with clickable boxes. Subject 2 was picked, then **Store reference**.
+   - Result: "front: subject 2 of 2 cut out", 5 checks, waiting for approval; 449 px flagged as a non-blocking report.
+5. My first scripted upload went into the chat composer by mistake. The attachment was removed (it was never sent).
+
+### Not verified in Batch 3
+- No real Tripo call (no key; credits).
+- Variants were not generated live on the GPU (the API path is tested with faked jobs).
+- A multi-view set was not generated live.
+
 ## Batch 2 (22 Nov 2026)
 
 | Test | Where | Result |

@@ -141,7 +141,7 @@ def test_two_subjects_are_cut_to_one_and_the_original_is_kept(tmp_path):
         assert im.size[0] == im.size[1]                                  # the square crop of one rock
     with Image.open(store.file_path(v, "original")) as im:
         assert im.size == (735, 449)
-    assert v["settings"]["subjects"]["count"] == 2 and r["state"] == S.WAITING
+    assert v["settings"]["subjects"]["front"]["count"] == 2 and r["state"] == S.WAITING
 
 
 def test_a_failed_check_needs_a_retry_and_cannot_be_approved(tmp_path):
@@ -328,6 +328,154 @@ def test_spec_is_written_once_and_then_read_from_the_database(tmp_path, monkeypa
     assert store.spec(p["id"])["spec"]["summary"] == "a stone pillar" and store.spec(p["id"])["spec_model"] == "qwen-test"
     asyncio.run(context.make_spec(p["id"], force=True))
     assert len(calls) == 2
+
+
+# ------------------------------------------------------------------ Batch 3: subject picker, multi-view, variants, Tripo
+def test_the_user_can_pick_which_subject_to_build(tmp_path):
+    p = store.create_project("Pick")
+    a = picture(tmp_path, "two.png", (735, 449), ((42, 20, 325, 430), (457, 30, 697, 420)))
+    r = asyncio.run(runner.start(p["id"], "reference", settings={"asset_id": a["id"], "subject": 2}))
+    v = store.version(r["outputs"][0])
+    assert r["state"] == S.WAITING and v["settings"]["chosen"]["front"] == 2
+    with Image.open(store.file_path(v, "picture")) as im:            # the right (smaller) rock: 240 x 390 px in a square crop
+        assert abs(im.size[0] - (390 + 2 * int(0.08 * 390))) <= 4
+    bad = asyncio.run(runner.start(p["id"], "reference", settings={"asset_id": a["id"], "subject": 3}))
+    assert bad["state"] == S.RETRY and "subject 3 does not exist" in bad["error"]
+
+
+def test_multi_view_set_reports_consistency_and_what_the_model_receives(tmp_path):
+    p = store.create_project("Robot", input_mode="multi_image")
+    views = {"front": picture(tmp_path, "f.png")["id"],
+             "left": picture(tmp_path, "l.png", boxes=((200, 250, 400, 520),))["id"],        # much shorter: a scale mismatch
+             "back": picture(tmp_path, "b.png")["id"], "top": picture(tmp_path, "t.png")["id"]}
+    r = asyncio.run(runner.start(p["id"], "reference", settings={"views": views}))
+    v = store.version(r["outputs"][0])
+    roles = {f["role"] for f in v["files"]}
+    assert {"original", "picture", "original_left", "view_left", "view_back", "view_top"} <= roles
+    checks = {c["name"]: c for c in store.validations(v["id"])[-1]["checks"]}
+    scale = checks["left: subject height vs front"]
+    assert not scale["passed"] and not scale["gate"]                           # a warning before generation, not a block
+    assert checks["back: subject height vs front"]["passed"]
+    recv = checks["views a multi-view model receives"]
+    assert recv["value"] == ["front", "left", "back"] and "top stored only" in recv["note"]
+    assert r["state"] == S.WAITING
+
+
+def test_hd_mesh_sends_the_approved_side_views(tmp_path, monkeypatch):
+    made = []
+    fake_job_system(monkeypatch, made)
+    p = store.create_project("Robot", input_mode="multi_image")
+    views = {"front": picture(tmp_path, "f.png")["id"], "left": picture(tmp_path, "l.png")["id"], "top": picture(tmp_path, "t.png")["id"]}
+    r = asyncio.run(runner.start(p["id"], "reference", settings={"views": views}))
+    runner.approve(r["outputs"][0])
+    asyncio.run(runner.start(p["id"], "hd_mesh"))
+    prm = made[0]["params"]
+    assert prm["views"] == "multi" and set(prm["view_assets"]) == {"left"}      # top is stored, never sent
+
+
+def test_variants_start_independent_runs_through_the_api(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.pipeline import api
+    made = []
+    fake_job_system(monkeypatch, made)
+    p, _ = project_with_approved_reference(tmp_path)
+    app = FastAPI()
+    app.include_router(api.router)
+    c = TestClient(app)
+    res = c.post(f"/api/pipeline/projects/{p['id']}/stages/hd_mesh/run", json={"variants": 2}).json()
+    assert [r["state"] for r in res["runs"]] == [S.RUNNING, S.RUNNING] and len({r["job_id"] for r in res["runs"]}) == 2
+    assert [m["params"]["pipeline_run"] for m in made] == [r["id"] for r in res["runs"]]
+    assert c.post(f"/api/pipeline/projects/{p['id']}/stages/reference/run", json={"variants": 2}).status_code == 400
+    detail = c.get(f"/api/pipeline/projects/{p['id']}").json()
+    hd = next(s for s in detail["stages"] if s["stage"] == "hd_mesh")
+    assert hd["latest_run"]["state"] == S.RUNNING and len(hd["runs"]) == 2
+
+
+@pytest.fixture
+def tripo_env(tmp_path, monkeypatch):
+    """Settings, secrets, job logs and the Tripo API all faked: nothing touches the real settings, secrets or Tripo."""
+    from app import config as C, store as appstore
+    from app.aimanager import secretstore
+    from app.pipeline import tripo
+    import httpx
+    cfg = {**C._defaults}
+    monkeypatch.setattr(C, "get_settings", lambda: {**cfg})
+    monkeypatch.setattr(C, "save_settings", lambda patch: cfg.update({k: v for k, v in patch.items() if k in C._defaults}) or {**cfg})
+    monkeypatch.setattr(secretstore, "DIR", tmp_path / "secrets")
+    monkeypatch.setattr(jobs, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(appstore, "check_space", lambda *a, **k: None)
+    monkeypatch.setattr(services, "gpu_info", lambda: {})
+    monkeypatch.setattr(tripo, "POLL_S", 0)
+    monkeypatch.setattr(C, "CACHE_DIR", tmp_path / "cache")
+    calls = []
+    glb = write_glb(tmp_path / "remote.glb", *cube()).read_bytes()
+    polls = {"n": 0}
+
+    def handler(req: httpx.Request):
+        calls.append((req.method, req.url.path, req.headers.get("authorization")))
+        if req.url.path == "/v3/files":
+            return httpx.Response(200, json={"code": 0, "data": {"file_token": "file_1"}})
+        if req.url.path == "/v3/generation/image-to-model":
+            calls.append(("body", json.loads(req.content)))
+            return httpx.Response(200, json={"code": 0, "data": {"task_id": "t1"}})
+        if req.url.path == "/v3/tasks/t1":
+            polls["n"] += 1
+            if polls["n"] == 1:
+                return httpx.Response(200, json={"code": 0, "data": {"task_id": "t1", "status": "running", "progress": 40}})
+            return httpx.Response(200, json={"code": 0, "data": {"task_id": "t1", "status": "success", "progress": 100, "credits_consumed": 110.0,
+                                                                 "output": {"model_url": "https://cdn.example/out/model.glb",
+                                                                            "rendered_image_url": "https://cdn.example/out/preview.png"}}})
+        if req.url.path == "/out/model.glb":
+            return httpx.Response(200, content=glb)
+        if req.url.path == "/out/preview.png":
+            return httpx.Response(200, content=b"\x89PNG fake")
+        return httpx.Response(404, json={"code": 4001})
+    monkeypatch.setattr(tripo, "TRANSPORT", httpx.MockTransport(handler))
+
+    async def run_now(j):                       # no queue worker in tests: run the job where it is queued
+        await tripo.run_job(j)
+    monkeypatch.setattr(jobs, "enqueue", run_now)
+
+    async def canned(path):
+        return dict(CANNED)
+    monkeypatch.setattr(validators, "inspect", canned)
+    return {"tripo": tripo, "calls": calls, "cfg": cfg}
+
+
+def test_tripo_is_off_by_default_and_refused_in_local_only_mode(tripo_env):
+    tr = tripo_env["tripo"]
+    s = tr.status()
+    assert not s["enabled"] and not s["has_key"] and not s["available"] and "off by default" in s["reason"]
+    tr.configure(enabled=True, key="sk-test-123")
+    assert tr.status()["available"]
+    tripo_env["cfg"]["ai_manager"] = {"local_only": True}
+    assert not tr.status()["available"] and "local-only" in tr.status()["reason"]
+    assert "sk-test-123" not in json.dumps(tr.status())                        # the key is never sent back
+
+
+def test_tripo_smart_mesh_runs_as_a_job_and_keeps_the_task_for_retry(tmp_path, tripo_env):
+    tr, calls = tripo_env["tripo"], tripo_env["calls"]
+    tr.configure(enabled=True, key="sk-test-123")
+    p = store.create_project("Crate", target="game", topology="quad", poly_budget=8000)
+    a = picture(tmp_path)
+    r = asyncio.run(runner.start(p["id"], "reference", settings={"asset_id": a["id"]}))
+    runner.approve(r["outputs"][0])
+    assert any(w["stage"] == "prod_mesh" for w in stages.workflow(store.spec(p["id"])))   # Smart Mesh is offered once Tripo can run
+    run = asyncio.run(runner.start(p["id"], "prod_mesh"))
+    assert run["state"] == S.WAITING, run
+    body = next(c[1] for c in calls if c[0] == "body")
+    assert body == {"model": "P2-20260801", "texture": False, "pbr": False, "quad": True, "face_limit": 8000, "input": "file_1"}
+    assert all(c[2] == "Bearer sk-test-123" for c in calls if c[0] in ("GET", "POST") and c[1].startswith("/v3/"))
+    v = store.version(run["outputs"][0])
+    assert v["kind"] == "prod_mesh" and v["provider"] == "tripo_smart" and v["settings"]["credits_consumed"] == 110.0
+    assert v["settings"]["tripo_task"] == "t1" and store.intact(v)
+    job = db.get_job(run["job_id"])
+    assert job["params"]["tripo_task"] == "t1" and "sk-test-123" not in json.dumps(job)       # checkpoint kept, key never stored
+    before = len(calls)
+    job2 = {**job, "id": db.uid(), "status": "queued", "result": None, "events": [], "stage": 0}
+    asyncio.run(tr.run_job(job2))                                               # a retry with the checkpoint: no new upload or task
+    assert not any(c[1] in ("/v3/files", "/v3/generation/image-to-model") for c in calls[before:] if len(c) == 3)
 
 
 # ------------------------------------------------------------------ Blender inspection (real 3D Engine)

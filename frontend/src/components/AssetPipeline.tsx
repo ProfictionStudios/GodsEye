@@ -1,0 +1,411 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowLeft, Check, ChevronDown, ChevronRight, Cloud, Layers, Loader2, Lock, Plus, RefreshCw, Sparkles, Upload, X } from "lucide-react";
+import { api } from "../api";
+import { ACTIVE, pipeline, type PCheck, type PDetail, type PNew, type PProject, type PStage, type PSubjects, type PTripo, type PVersion } from "../pipelineApi";
+import InspectViewer from "./InspectViewer";
+import { Toggle } from "./ui";
+
+// 3D Asset Pipeline (docs/pipeline/GODSEYE_PIPELINE_ARCHITECTURE.md): one asset, its stages in order, every output a version with
+// its measured checks. Every button calls the backend; a stage that cannot run says why instead of offering a button that does nothing.
+
+const VIEWS = ["front", "left", "back", "right", "top", "bottom"] as const;
+const CATEGORIES = ["prop", "character", "creature", "vehicle", "weapon", "furniture", "architecture", "other"];
+const TARGETS: [string, string][] = [["game", "Game asset"], ["render", "High-detail render"], ["animation", "Animation"], ["print", "3D print"], ["general", "General"]];
+const EMPTY: PNew = { name: "", category: "prop", input_mode: "image", target: "game", topology: "auto", poly_budget: null, texture: "pbr", segmentation: false, rig: false };
+
+const tone = (state?: string) =>
+  state === "APPROVED" || state === "PASSED" ? "bg-ok/15 text-ok"
+    : state === "WAITING_FOR_USER" ? "bg-gold/15 text-gold"
+      : state === "RETRY_REQUIRED" || state === "FAILED" || state === "REJECTED" ? "bg-bad/15 text-bad"
+        : state === "BLOCKED" ? "bg-warn/15 text-warn"
+          : state && ACTIVE.has(state) ? "bg-raised text-ink" : "bg-raised text-mute";
+
+const fmt = (v: unknown) => (typeof v === "number" ? (Number.isInteger(v) ? v.toLocaleString() : v.toFixed(3)) : Array.isArray(v) ? v.join(", ") : String(v));
+
+function Checks({ checks }: { checks: PCheck[] }) {
+  const [all, setAll] = useState(false);
+  const gate = checks.filter((c) => c.gate !== false);
+  const rep = checks.filter((c) => c.gate === false);
+  const shown = all ? [...gate, ...rep] : [...gate, ...rep.filter((c) => !c.passed)];
+  return (
+    <div className="mt-2 text-[11.5px]">
+      <table className="w-full">
+        <tbody>
+          {shown.map((c, i) => (
+            <tr key={i} className="border-t border-line/50 align-top">
+              <td className="py-0.5 pr-2">{c.passed ? <Check size={12} className="text-ok" /> : <X size={12} className={c.gate === false ? "text-warn" : "text-bad"} />}</td>
+              <td className="py-0.5 pr-2 text-mute">{c.name}{c.gate === false && <span className="text-faint"> (reported)</span>}{c.note && <div className="text-faint">{c.note}</div>}</td>
+              <td className="py-0.5 pr-2 text-right text-ink">{fmt(c.value)}</td>
+              <td className="py-0.5 text-right text-faint">{c.limit}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {rep.some((c) => c.passed) && <button className="mt-1 text-[11px] text-faint hover:text-ink" onClick={() => setAll(!all)}>{all ? "Hide passed reports" : `Show all ${checks.length} checks`}</button>}
+    </div>
+  );
+}
+
+function VersionCard({ v, waiting, compare, onCompare, onAction }: {
+  v: PVersion; waiting: boolean; compare: boolean; onCompare?: () => void; onAction: (a: "approve" | "reject") => void;
+}) {
+  const [show3d, setShow3d] = useState(false);
+  const mesh = v.files.find((f) => f.role === "mesh");
+  const pic = v.files.find((f) => f.role === "picture") || v.files.find((f) => f.role === "preview");
+  const views = v.files.filter((f) => f.role.startsWith("view_"));
+  const glb = mesh && /\.(glb|gltf)$/i.test(mesh.name);
+  const badge = v.stale ? ["stale", "bg-warn/15 text-warn"] : v.approved ? ["approved", "bg-ok/15 text-ok"]
+    : v.status === "failed_validation" ? ["failed checks", "bg-bad/15 text-bad"] : v.status === "rejected" ? ["rejected", "bg-bad/15 text-bad"]
+      : v.status === "validated" ? ["checks passed", "bg-gold/15 text-gold"] : [v.status, "bg-raised text-mute"];
+  return (
+    <div className={`rounded-lg border p-3 ${v.approved && !v.stale ? "border-ok/40" : "border-line"}`}>
+      <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+        <span className="font-medium">{v.kind.replace("_", " ")} v{v.number}</span>
+        <span className={`rounded px-1.5 py-0.5 text-[10.5px] ${badge[1]}`}>{badge[0]}</span>
+        <span className="text-faint">{v.provider}{v.model ? ` · ${v.model}` : ""}</span>
+        {onCompare && <label className="ml-auto flex cursor-pointer items-center gap-1 text-[11px] text-mute"><input type="checkbox" checked={compare} onChange={onCompare} /> compare</label>}
+      </div>
+      {v.stale && <div className="mt-1 text-[11.5px] text-warn">{v.stale}</div>}
+      <div className="mt-2 flex gap-3">
+        {pic && <img src={pipeline.file(v.id, pic.role)} className="h-28 w-28 shrink-0 rounded border border-line bg-viewport object-contain" title={pic.name} />}
+        {views.map((f) => <img key={f.role} src={pipeline.file(v.id, f.role)} className="h-28 w-28 shrink-0 rounded border border-line bg-viewport object-contain" title={f.role.slice(5)} />)}
+        <div className="min-w-0 flex-1 text-[12px] text-mute">{v.summary || "No summary yet."}</div>
+      </div>
+      {mesh && (glb
+        ? <button className="btn mt-2 !py-1 text-[11.5px]" onClick={() => setShow3d(!show3d)}><Layers size={12} /> {show3d ? "Hide 3D view" : "Inspect in 3D"}</button>
+        : <div className="mt-2 text-[11.5px] text-faint">{mesh.name}: the browser viewer shows GLB only; open it in Blender.</div>)}
+      {show3d && glb && <InspectViewer url={pipeline.file(v.id, "mesh")} className="mt-2 h-[380px]" />}
+      {v.validation ? <Checks checks={v.validation.checks} /> : <div className="mt-2 text-[11.5px] text-faint">Not measured yet.</div>}
+      {waiting && v.status === "validated" && !v.approved && (
+        <div className="mt-2 flex gap-2">
+          <button className="btn btn-gold !py-1 text-xs" onClick={() => onAction("approve")}><Check size={13} /> Approve</button>
+          <button className="btn !py-1 text-xs" onClick={() => onAction("reject")}><X size={13} /> Reject</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ReferenceInput({ multi, busy, onRun }: { multi: boolean; busy: boolean; onRun: (s: Record<string, unknown>) => void }) {
+  const [pics, setPics] = useState<Record<string, { id: string; url: string }>>({});
+  const [subj, setSubj] = useState<PSubjects | null>(null);
+  const [pick, setPick] = useState(1);
+  const [isolate, setIsolate] = useState(true);
+  const [err, setErr] = useState("");
+  const [up, setUp] = useState("");
+  const fi = useRef<HTMLInputElement>(null);
+  const slot = useRef<string>("front");
+  const upload = async (f?: File) => {
+    if (!f) return;
+    const view = slot.current;
+    setUp(view); setErr("");
+    try {
+      const a = await api.upload(f);
+      setPics((p) => ({ ...p, [view]: { id: a.id, url: a.url } }));
+      if (view === "front") { setSubj(null); setPick(1); setSubj(await pipeline.subjects(a.id)); }
+    } catch (e: any) { setErr(e.message); } finally { setUp(""); }
+  };
+  const choose = (view: string) => { slot.current = view; fi.current?.click(); };
+  const front = pics.front;
+  return (
+    <div className="mt-3 space-y-2">
+      <input ref={fi} type="file" accept="image/*" hidden onChange={(e) => { upload(e.target.files?.[0]); e.target.value = ""; }} />
+      <div className="flex flex-wrap gap-2">
+        {(multi ? VIEWS : (["front"] as const)).map((v) => (
+          <button key={v} onClick={() => choose(v)} className="relative flex h-24 w-24 flex-col items-center justify-center overflow-hidden rounded-lg border border-dashed border-line text-[11px] text-mute hover:border-gold-dim">
+            {pics[v] ? <img src={pics[v].url} className="h-full w-full object-contain" /> : up === v ? <Loader2 size={16} className="animate-spin text-gold" /> : <><Upload size={15} className="mb-1" />{multi ? v : "picture"}</>}
+            {multi && pics[v] && <span className="absolute bottom-0 left-0 right-0 bg-black/60 text-[10px] text-ink">{v}</span>}
+          </button>
+        ))}
+      </div>
+      {multi && <div className="text-[11px] text-faint">Front is required. The installed multi-view models take front, left, back and right; top and bottom are stored but no model receives them.</div>}
+      {front && subj && (
+        <div>
+          <div className="mb-1 text-[11.5px] text-mute">{subj.count > 1 ? `${subj.count} separate subjects found (${subj.method}). Click the one to build:` : `One subject found (${subj.method}).`}</div>
+          <div className="relative inline-block max-w-full">
+            <img src={front.url} className="max-h-64 max-w-full rounded border border-line" />
+            {subj.count > 1 && subj.subjects.map((s, i) => (
+              <button key={i} onClick={() => setPick(i + 1)} title={`Subject ${i + 1}: ${(s.share * 100).toFixed(0)}% of the subject area`}
+                className={`absolute border-2 ${pick === i + 1 ? "border-gold bg-gold/10" : "border-white/50 hover:border-white"}`}
+                style={{ left: `${(s.box[0] / subj.width) * 100}%`, top: `${(s.box[1] / subj.height) * 100}%`,
+                  width: `${((s.box[2] - s.box[0]) / subj.width) * 100}%`, height: `${((s.box[3] - s.box[1]) / subj.height) * 100}%` }}>
+                <span className="absolute left-0 top-0 bg-black/70 px-1 text-[10px] text-ink">{i + 1}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <label className="flex items-center gap-2 text-[12px] text-mute"><Toggle on={isolate} onChange={setIsolate} label="Isolate one subject" /> Build one subject per picture (recommended)</label>
+      {err && <div className="text-[11.5px] text-bad">{err}</div>}
+      <button className="btn btn-gold !py-1.5 text-xs" disabled={!front || busy}
+        onClick={() => onRun(multi ? { views: Object.fromEntries(Object.entries(pics).map(([k, v]) => [k, v.id])), isolate: isolate ? "auto" : "off", subject: pick }
+          : { asset_id: front!.id, isolate: isolate ? "auto" : "off", subject: pick })}>
+        {busy ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />} Store reference
+      </button>
+    </div>
+  );
+}
+
+function Compare({ versions }: { versions: PVersion[] }) {
+  const pick = (v: PVersion, name: string) => v.validation?.checks.find((c) => c.name.startsWith(name))?.value;
+  const rows: [string, string][] = [["triangles", "triangles"], ["hollow skin", "hollow skin"], ["open edges", "open edges"], ["non-manifold", "non-manifold edges"],
+    ["components", "connected components"], ["volume (m³)", "signed volume"], ["size (m)", "size (m)"]];
+  return (
+    <div className="mt-3 rounded-lg border border-gold/40 p-3">
+      <div className="mb-2 text-[12.5px] font-medium">Compare {versions.map((v) => `v${v.number}`).join(" and ")}</div>
+      <div className="grid gap-3" style={{ gridTemplateColumns: `repeat(${versions.length}, minmax(0, 1fr))` }}>
+        {versions.map((v) => {
+          const m = v.files.find((f) => f.role === "mesh");
+          return <div key={v.id}>{m && /\.(glb|gltf)$/i.test(m.name) ? <InspectViewer url={pipeline.file(v.id, "mesh")} className="h-[300px]" /> : <div className="text-[11px] text-faint">no GLB</div>}</div>;
+        })}
+      </div>
+      <table className="mt-2 w-full text-[11.5px]">
+        <tbody>
+          {rows.map(([label, name]) => (
+            <tr key={label} className="border-t border-line/50"><td className="py-0.5 text-mute">{label}</td>
+              {versions.map((v) => <td key={v.id} className="py-0.5 text-right">{pick(v, name) === undefined ? "—" : fmt(pick(v, name))}</td>)}</tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function StageRow({ s, d, busy, onRun, onRetry, onVersion }: {
+  s: PStage; d: PDetail; busy: boolean; onRun: (stage: string, b: { provider?: string; settings?: Record<string, unknown>; variants?: number }) => void;
+  onRetry: (rid: string) => void; onVersion: (vid: string, a: "approve" | "reject") => void;
+}) {
+  const r = s.latest_run;
+  const [open, setOpen] = useState((!!r && r.state !== "APPROVED") || (!r && s.ready));
+  const [prov, setProv] = useState<string>(s.providers.find((p) => p.available)?.key || s.providers[0]?.key);
+  const [views, setViews] = useState("auto");
+  const [variants, setVariants] = useState(1);
+  const [cmp, setCmp] = useState<string[]>([]);
+  const p = s.providers.find((x) => x.key === prov) || s.providers[0];
+  const active = !!r && ACTIVE.has(r.state);
+  const waiting = r?.state === "WAITING_FOR_USER";
+  const status = r ? r.label : s.ready ? "Ready" : "Not started";
+  const isMesh = s.stage === "hd_mesh" || s.stage === "prod_mesh";
+  const canRun = s.ready && p?.available && !active && !busy;
+  const meshVersions = s.versions.filter((v) => v.files.some((f) => f.role === "mesh"));
+  const runIds = new Set(s.runs.filter((x) => x.state === "WAITING_FOR_USER").map((x) => x.id));
+  return (
+    <div className="card p-4">
+      <button className="flex w-full items-center gap-2 text-left" onClick={() => setOpen(!open)}>
+        {open ? <ChevronDown size={15} className="text-mute" /> : <ChevronRight size={15} className="text-mute" />}
+        <span className="text-[14px] font-medium">{s.title}</span>
+        {!s.required && <span className="text-[11px] text-faint">when measurements ask for it</span>}
+        <span className={`ml-auto rounded-md px-2 py-0.5 text-[11px] ${tone(r?.state)}`}>{active && <Loader2 size={11} className="mr-1 inline animate-spin" />}{status}</span>
+      </button>
+      {open && (
+        <div className="mt-2 pl-6">
+          <div className="text-[12px] text-mute">{s.description}</div>
+          {s.providers.length > 1 ? (
+            <select className="field mt-2 !w-auto max-w-full !py-1 text-xs" value={prov} onChange={(e) => setProv(e.target.value)}>
+              {s.providers.map((x) => <option key={x.key} value={x.key}>{x.title}{x.available ? "" : " (cannot run)"}</option>)}
+            </select>
+          ) : p && <div className="mt-1 text-[11.5px] text-faint">{p.local ? "" : <Cloud size={11} className="mr-1 inline" />}{p.title}</div>}
+          {p && !p.available && <div className="mt-1 text-[11.5px] text-warn"><Lock size={11} className="mr-1 inline" />{p.reason}</div>}
+          {!s.ready && s.blocked_by.filter((b) => b !== p?.reason).map((b, i) => <div key={i} className="mt-1 text-[11.5px] text-warn">{b}</div>)}
+
+          {s.stage === "reference" && <ReferenceInput multi={d.project.spec?.input_mode === "multi_image"} busy={busy || active}
+            onRun={(settings) => onRun("reference", { provider: prov, settings })} />}
+          {isMesh && (
+            <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+              <select className="field !w-auto !py-1 text-xs" value={views} onChange={(e) => setViews(e.target.value)}>
+                <option value="auto">Views: automatic</option><option value="single">Front only</option><option value="multi">Multi-view</option></select>
+              <select className="field !w-auto !py-1 text-xs" value={variants} onChange={(e) => setVariants(+e.target.value)}>
+                <option value={1}>1 variant</option><option value={2}>2 variants to compare</option><option value={3}>3 variants</option></select>
+              <button className="btn btn-gold !py-1.5 text-xs" disabled={!canRun} onClick={() => onRun(s.stage, { provider: prov, settings: { views }, variants })}>
+                <Sparkles size={13} /> {s.stage === "hd_mesh" ? "Generate HD mesh" : "Generate Smart mesh"}</button>
+            </div>
+          )}
+          {s.stage === "texture" && (
+            <button className="btn btn-gold mt-3 !px-5 !py-2 text-sm tracking-wide" disabled={!canRun} onClick={() => onRun("texture", { provider: prov })}
+              title={canRun ? "" : [...s.blocked_by].join("\n")}><Sparkles size={15} /> GENERATE TEXTURES</button>
+          )}
+          {!["reference", "hd_mesh", "prod_mesh", "texture"].includes(s.stage) && (
+            <button className="btn btn-gold mt-3 !py-1.5 text-xs" disabled={!canRun} onClick={() => onRun(s.stage, { provider: prov })}>
+              {s.stage === "inspect" ? "Inspect newest mesh" : `Run ${s.title}`}</button>
+          )}
+
+          {r && (
+            <div className="mt-3 rounded-lg bg-surface p-2.5 text-[11.5px]">
+              <div className="flex items-center gap-2"><span className="text-mute">Latest run</span><span>attempt {r.attempt}</span><span className="text-faint">{r.provider}</span>
+                {["RETRY_REQUIRED", "BLOCKED", "REJECTED"].includes(r.state) && <button className="btn ml-auto !py-0.5 text-[11px]" onClick={() => onRetry(r.id)}><RefreshCw size={11} /> Retry</button>}</div>
+              {r.job && <div className="mt-1.5"><div className="h-1.5 overflow-hidden rounded bg-line"><div className="h-full bg-gold" style={{ width: `${Math.round((r.job.progress || 0) * 100)}%` }} /></div>
+                <div className="mt-1 text-faint">{r.job.message}</div></div>}
+              {r.error && <div className="mt-1 text-bad">{r.error}</div>}
+              <div className="mt-1 space-y-0.5">{r.history.slice(-5).map((h, i) => <div key={i} className="text-faint"><span className="text-mute">{h.state}</span> {h.note}</div>)}</div>
+            </div>
+          )}
+          {cmp.length >= 2 && <Compare versions={meshVersions.filter((v) => cmp.includes(v.id))} />}
+          <div className="mt-3 space-y-2">
+            {[...s.versions].reverse().map((v) => (
+              <VersionCard key={v.id} v={v} waiting={!!v.run_id && runIds.has(v.run_id)} compare={cmp.includes(v.id)}
+                onCompare={isMesh && meshVersions.length > 1 ? () => setCmp((c) => (c.includes(v.id) ? c.filter((x) => x !== v.id) : [...c, v.id].slice(-3))) : undefined}
+                onAction={(a) => onVersion(v.id, a)} />
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TripoPanel({ onClose }: { onClose: () => void }) {
+  const [t, setT] = useState<PTripo | null>(null);
+  const [key, setKey] = useState("");
+  const [err, setErr] = useState("");
+  useEffect(() => { pipeline.tripo().then(setT).catch((e) => setErr(e.message)); }, []);
+  const set = async (b: { enabled?: boolean; key?: string; remove_key?: boolean }) => {
+    setErr("");
+    try { setT(await pipeline.setTripo(b)); setKey(""); } catch (e: any) { setErr(e.message); }
+  };
+  return (
+    <div className="card mb-4 p-4 text-[12.5px]">
+      <div className="mb-2 flex items-center gap-2"><Cloud size={15} className="text-gold" /><span className="font-medium">Tripo cloud provider (optional)</span>
+        <button className="btn-ghost btn ml-auto !p-1" onClick={onClose}><X size={14} /></button></div>
+      <p className="text-mute">Off by default. When on, the HD mesh stage can use Tripo H3.1 and the Smart mesh stage Tripo P2 (quads or triangles with a face budget). Pictures are uploaded to Tripo and each task uses Tripo credits. Local-only mode blocks it. The key is stored encrypted on this PC and never shown again.</p>
+      {t && <>
+        <label className="mt-3 flex items-center gap-2"><Toggle on={t.enabled} onChange={(v) => set({ enabled: v })} label="Tripo on" /> Use Tripo when I pick it in a stage</label>
+        <div className="mt-2 flex items-center gap-2">
+          <input className="field !py-1 text-xs" type="password" placeholder={t.has_key ? "A key is saved (enter a new one to replace it)" : "Tripo API key"} value={key} onChange={(e) => setKey(e.target.value)} />
+          <button className="btn !py-1 text-xs" disabled={!key.trim()} onClick={() => set({ key })}>Save key</button>
+          {t.has_key && <button className="btn !py-1 text-xs" onClick={() => set({ remove_key: true })}>Remove key</button>}
+        </div>
+        <div className={`mt-2 text-[11.5px] ${t.available ? "text-ok" : "text-warn"}`}>{t.available ? "Tripo can run." : t.reason}</div>
+      </>}
+      {err && <div className="mt-2 text-bad">{err}</div>}
+    </div>
+  );
+}
+
+function NewAsset({ onMade, onCancel }: { onMade: (p: PProject) => void; onCancel: () => void }) {
+  const [f, setF] = useState<PNew>(EMPTY);
+  const [err, setErr] = useState("");
+  const sel = (k: keyof PNew, opts: [string, string][]) => (
+    <select className="field !py-1.5 text-xs" value={String(f[k])} onChange={(e) => setF({ ...f, [k]: e.target.value })}>{opts.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+  );
+  const make = async () => {
+    setErr("");
+    try { onMade(await pipeline.create(f)); } catch (e: any) { setErr(e.message); }
+  };
+  return (
+    <div className="card mx-auto max-w-xl p-5">
+      <div className="mb-3 text-[15px] font-medium">New asset</div>
+      <div className="grid grid-cols-2 gap-3 text-xs">
+        <label className="col-span-2"><div className="label mb-1">Name</div><input className="field" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="e.g. Stone pillar" /></label>
+        <label><div className="label mb-1">Category</div>{sel("category", CATEGORIES.map((c) => [c, c]))}</label>
+        <label><div className="label mb-1">Target</div>{sel("target", TARGETS)}</label>
+        <label><div className="label mb-1">Input</div>{sel("input_mode", [["image", "One picture"], ["multi_image", "Several views"], ["text", "Text (picture made first)"]])}</label>
+        <label><div className="label mb-1">Topology</div>{sel("topology", [["auto", "Automatic"], ["quad", "Quads"], ["triangle", "Triangles"]])}</label>
+        <label><div className="label mb-1">Polygon budget (faces)</div><input className="field" type="number" min={500} value={f.poly_budget ?? ""} placeholder="from the quality mode"
+          onChange={(e) => setF({ ...f, poly_budget: e.target.value ? +e.target.value : null })} /></label>
+        <label><div className="label mb-1">Textures</div>{sel("texture", [["pbr", "PBR textures (later, by button)"], ["none", "No textures"]])}</label>
+        <label className="flex items-center gap-2 text-mute"><Toggle on={f.segmentation} onChange={(v) => setF({ ...f, segmentation: v })} label="Segmentation" /> Split into parts</label>
+        <label className="flex items-center gap-2 text-mute"><Toggle on={f.rig} onChange={(v) => setF({ ...f, rig: v })} label="Rig" /> Needs a rig</label>
+      </div>
+      {err && <div className="mt-3 text-xs text-bad">{err}</div>}
+      <div className="mt-4 flex gap-2"><button className="btn btn-gold !py-1.5 text-xs" disabled={f.name.trim().length < 2} onClick={make}><Plus size={13} /> Create</button>
+        <button className="btn !py-1.5 text-xs" onClick={onCancel}>Cancel</button></div>
+    </div>
+  );
+}
+
+export default function AssetPipeline({ onBack }: { onBack: () => void }) {
+  const [list, setList] = useState<PProject[]>([]);
+  const [sel, setSel] = useState<string | null>(() => { try { return localStorage.getItem("pipeline.open"); } catch { return null; } });
+  const [d, setD] = useState<PDetail | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [tripo, setTripo] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [specBusy, setSpecBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  const loadList = useCallback(() => pipeline.projects().then(setList).catch((e) => setErr(e.message)), []);
+  const load = useCallback(async (pid: string) => {
+    try { setD(await pipeline.project(pid)); } catch (e: any) { setErr(e.message); setD(null); }
+  }, []);
+  useEffect(() => { loadList(); }, [loadList]);
+  useEffect(() => {
+    try { if (sel) localStorage.setItem("pipeline.open", sel); } catch { /* private window */ }
+    if (sel) load(sel); else setD(null);
+  }, [sel, load]);
+  const anyActive = !!d?.stages.some((s) => s.latest_run && ACTIVE.has(s.latest_run.state));
+  useEffect(() => {
+    if (!sel || !anyActive) return;
+    const t = setInterval(() => load(sel), 3000);
+    return () => clearInterval(t);
+  }, [sel, anyActive, load]);
+
+  const act = async (f: () => Promise<unknown>) => {
+    setBusy(true); setErr("");
+    try { await f(); } catch (e: any) { setErr(e.message); } finally { setBusy(false); if (sel) load(sel); }
+  };
+  const writeSpec = async (force: boolean) => {
+    if (!sel) return;
+    setSpecBusy(true); setErr("");
+    try { await pipeline.spec(sel, force); } catch (e: any) { setErr(e.message); } finally { setSpecBusy(false); load(sel); }
+  };
+  const sp = d?.project.spec;
+  return (
+    <div className="page-in flex h-full min-w-0 flex-1 flex-col">
+      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-5 text-[14px]">
+        <button className="btn-ghost btn !px-2 !py-1 text-xs" onClick={onBack}><ArrowLeft size={14} /> All models</button>
+        <Layers size={15} className="text-gold" /><span className="font-medium">Asset Pipeline</span>
+        <span className="text-[11.5px] text-faint">one stage at a time, every output a version with measured checks</span>
+        <button className="btn ml-auto !py-1 text-xs" onClick={() => setTripo(!tripo)}><Cloud size={13} /> Tripo</button>
+      </header>
+      <div className="flex min-h-0 flex-1">
+        <aside className="w-60 shrink-0 overflow-y-auto border-r border-line p-3">
+          <button className="btn btn-gold mb-3 w-full justify-center !py-1.5 text-xs" onClick={() => { setCreating(true); setSel(null); }}><Plus size={13} /> New asset</button>
+          {list.length === 0 && <div className="text-[12px] text-faint">No asset projects yet.</div>}
+          {list.map((p) => (
+            <button key={p.id} onClick={() => { setCreating(false); setSel(p.id); }}
+              className={`mb-1 w-full rounded-lg px-2.5 py-2 text-left text-[12.5px] ${sel === p.id ? "bg-raised text-ink" : "text-mute hover:bg-raised/60"}`}>
+              <div className="truncate">{p.name}</div><div className="text-[11px] text-faint">{p.spec?.category} · {p.spec?.target}</div>
+            </button>
+          ))}
+        </aside>
+        <main className="min-w-0 flex-1 overflow-y-auto p-5">
+          {tripo && <TripoPanel onClose={() => { setTripo(false); if (sel) load(sel); }} />}
+          {err && <div className="mb-3 rounded-lg border border-bad/30 bg-bad/10 px-3 py-2 text-xs text-bad">{err}</div>}
+          {creating ? <NewAsset onCancel={() => setCreating(false)} onMade={(p) => { setCreating(false); loadList(); setSel(p.id); }} />
+            : !d ? <div className="mt-20 text-center text-[13px] text-faint">Pick an asset or make a new one.</div>
+              : (
+                <div className="mx-auto max-w-4xl space-y-3">
+                  <div className="card p-4">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[17px] font-semibold">{d.project.name}</span>
+                      {sp && [sp.category, sp.target, sp.input_mode.replace("_", " "), sp.topology, sp.poly_budget ? `${sp.poly_budget.toLocaleString()} faces` : "", sp.texture === "none" ? "no textures" : "PBR",
+                        sp.segmentation ? "parts" : "", sp.rig ? "rig" : ""].filter(Boolean).map((x) => <span key={x} className="rounded bg-raised px-1.5 py-0.5 text-[11px] text-mute">{x}</span>)}
+                      <button className="btn ml-auto !py-1 text-xs" disabled={specBusy} onClick={() => writeSpec(!!sp?.spec?.summary)}>
+                        {specBusy ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />} {sp?.spec?.summary ? "Rewrite spec" : "Write spec with Demon"}</button>
+                    </div>
+                    {sp?.spec?.summary ? (
+                      <div className="mt-2 text-[12px] text-mute">
+                        <div className="text-ink">{sp.spec.summary}</div>
+                        {Array.isArray(sp.spec.key_features) && <div className="mt-1">Features: {sp.spec.key_features.join("; ")}</div>}
+                        {Array.isArray(sp.spec.risks) && sp.spec.risks.length > 0 && <div className="mt-1 text-warn">Risks: {sp.spec.risks.join("; ")}</div>}
+                        <div className="mt-1 text-[11px] text-faint">Written once by {sp.spec_model}; later stages read it from the project instead of asking again.</div>
+                      </div>
+                    ) : <div className="mt-2 text-[12px] text-faint">No spec details yet. Demon writes them once from these fields and the approved picture.</div>}
+                  </div>
+                  {d.stages.map((s) => (
+                    <StageRow key={s.stage} s={s} d={d} busy={busy}
+                      onRun={(stage, b) => act(() => pipeline.run(d.project.id, stage, b))}
+                      onRetry={(rid) => act(() => pipeline.retry(rid))}
+                      onVersion={(vid, a) => act(() => (a === "approve" ? pipeline.approve(vid) : pipeline.reject(vid)))} />
+                  ))}
+                  <details className="card p-4 text-[12px]">
+                    <summary className="cursor-pointer text-mute">Project history ({d.events.length})</summary>
+                    <div className="mt-2 space-y-0.5">{d.events.map((e) => <div key={e.id} className="text-faint"><span className="text-mute">{new Date(e.ts * 1000).toLocaleTimeString()}</span> {e.text}</div>)}</div>
+                  </details>
+                </div>
+              )}
+        </main>
+      </div>
+    </div>
+  );
+}

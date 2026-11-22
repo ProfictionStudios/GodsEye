@@ -1,5 +1,18 @@
 # Progress: 3D Asset Pipeline
 
+## Batch 3: pipeline UI, subject picker, multi-view, variants, optional Tripo (22 Nov 2026)
+
+**Done**
+- **Asset Pipeline screen** in the 3D page (architecture §3.8): projects, the New asset form, the spec card, stage rows (status, provider, blockers, Run, progress, history, Retry), versions (pictures, 3D inspection, checks, Approve and Reject), mesh Compare, the disabled GENERATE TEXTURES button with its reasons, and the Tripo panel.
+- **Reference:** subject picker (click a detected subject) and multi-view sets with consistency checks and a "views the model receives" report.
+- **HD mesh:** side views sent from a multi-view reference; 2 to 4 variants as independent runs to compare.
+- **Optional Tripo provider:** H3.1 and P2, off by default, DPAPI key, local-only respected, runs as a job, remote task checkpoint, mesh-first requests (texture off).
+- **Local Smart Mesh search:** candidates recorded (research §6b), nothing downloaded.
+
+**Verified:** see [GODSEYE_TEST_RESULTS.md](GODSEYE_TEST_RESULTS.md), Batch 3.
+
+**Next:** Batch 4. A full inspection report per version, repair operations with before and after measurements and rollback, the hollow-skin solid repair, and the gate.
+
 ## Batch 2: pipeline store, state machine, providers, context, API (22 Nov 2026)
 
 **Done**

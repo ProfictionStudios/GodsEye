@@ -28,23 +28,67 @@ def chk(name: str, value, limit, passed: bool, gate: bool = True, note: str = ""
 
 
 # ------------------------------------------------------------------ reference pictures
-def reference_checks(v: dict) -> list[dict]:
-    pic = store.file_path(v, "picture")
-    out = [chk("files unchanged since stored (SHA-256)", store.intact(v), "all match", store.intact(v))]
-    if not pic or not pic.is_file():
-        return out + [chk("picture present", False, "a picture file", False)]
+SCALE_TOL = 0.25        # a side view's subject height may differ from the front's by this share (multi-view consistency)
+BG_TOL = 60             # summed RGB difference of the background colour between views
+LIGHT_TOL = 40          # difference of the subject's mean brightness between views (0-255)
+
+
+def _picture_checks(path: Path, label: str) -> tuple[list[dict], dict]:
+    out, meas = [], {}
     try:
-        with Image.open(pic) as im:
+        with Image.open(path) as im:
             fmt, (w, h) = im.format, im.size
     except Exception as e:  # noqa
-        return out + [chk("readable picture", f"{type(e).__name__}: {e}", "PNG, JPEG or WebP", False)]
-    out.append(chk("format", fmt, "PNG, JPEG or WebP", fmt in FORMATS))
-    out.append(chk("shortest side (px)", min(w, h), f">= {MIN_SIDE}", min(w, h) >= MIN_SIDE))
-    out.append(chk("shortest side, recommended (px)", min(w, h), f">= {GOOD_SIDE}", min(w, h) >= GOOD_SIDE, gate=False,
+        return [chk(f"{label}readable picture", f"{type(e).__name__}: {e}", "PNG, JPEG or WebP", False)], meas
+    out.append(chk(f"{label}format", fmt, "PNG, JPEG or WebP", fmt in FORMATS))
+    out.append(chk(f"{label}shortest side (px)", min(w, h), f">= {MIN_SIDE}", min(w, h) >= MIN_SIDE))
+    out.append(chk(f"{label}shortest side, recommended (px)", min(w, h), f">= {GOOD_SIDE}", min(w, h) >= GOOD_SIDE, gate=False,
                    note="" if min(w, h) >= GOOD_SIDE else "small pictures give less detail; 512 px or more is recommended"))
-    found = subjects.find_subjects(str(pic))
-    out.append(chk("separate subjects in the picture", found["count"], "exactly 1", found["count"] == 1,
+    found = subjects.find_subjects(str(path))
+    out.append(chk(f"{label}separate subjects in the picture", found["count"], "exactly 1", found["count"] == 1,
                    note=f"measured with {found['method']}" + ("; image-to-3D builds every subject into one mesh" if found["count"] > 1 else "")))
+    if found["subjects"]:
+        import numpy as np
+        x0, y0, x1, y1 = found["subjects"][0]["box"]
+        with Image.open(path) as im:
+            a = np.asarray(im.convert("RGB")).astype(np.int16)
+        border = np.concatenate([a[0], a[-1], a[:, 0], a[:, -1]])
+        meas = {"height_share": (y1 - y0) / h, "aspect": (x1 - x0) / max(1, y1 - y0), "background": np.median(border, axis=0).tolist(),
+                "brightness": float(a[y0:y1, x0:x1].mean())}
+    return out, meas
+
+
+def reference_checks(v: dict) -> list[dict]:
+    """One picture: format, size, one subject. Several views: the same for each, then whether the set is consistent (scale,
+    background, lighting), reported before generation as the brief asks; and which views a model can take."""
+    from .providers import MODEL_VIEWS, reference_pictures
+    out = [chk("files unchanged since stored (SHA-256)", store.intact(v), "all match", store.intact(v))]
+    pics = reference_pictures(v)
+    if "front" not in pics or not pics["front"].is_file():
+        return out + [chk("front picture present", False, "a picture file", False)]
+    meas = {}
+    for view, path in pics.items():
+        c, m = _picture_checks(path, "" if len(pics) == 1 else f"{view}: ")
+        out += c
+        meas[view] = m
+    if len(pics) > 1:
+        f = meas.get("front") or {}
+        for view, m in meas.items():
+            if view == "front" or not m or not f:
+                continue
+            if view in ("left", "back", "right"):      # same height as the front when the camera distance matches
+                ratio = m["height_share"] / max(1e-6, f["height_share"])
+                out.append(chk(f"{view}: subject height vs front", round(ratio, 2), f"{1 - SCALE_TOL:.2f} to {1 + SCALE_TOL:.2f}",
+                               abs(ratio - 1) <= SCALE_TOL, gate=False, note="different scale between views gives a distorted model"))
+            bg = sum(abs(a - b) for a, b in zip(m["background"], f["background"]))
+            out.append(chk(f"{view}: background vs front", round(bg), f"<= {BG_TOL}", bg <= BG_TOL, gate=False,
+                           note="mixed backgrounds come back as seams"))
+            lt = abs(m["brightness"] - f["brightness"])
+            out.append(chk(f"{view}: lighting vs front (mean brightness)", round(lt, 1), f"<= {LIGHT_TOL}", lt <= LIGHT_TOL, gate=False))
+        sent = [x for x in MODEL_VIEWS if x in pics]
+        kept = [x for x in pics if x not in MODEL_VIEWS]
+        out.append(chk("views a multi-view model receives", sent, "front + at least one of left / back / right", len(sent) >= 2, gate=False,
+                       note=(f"{', '.join(kept)} stored only: no installed model takes top or bottom views" if kept else "")))
     return out
 
 

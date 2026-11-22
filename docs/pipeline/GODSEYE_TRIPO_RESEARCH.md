@@ -190,6 +190,19 @@ Generation-time options on the H endpoints [Doc]:
 
 ---
 
+## 6b. Local "Smart Mesh" candidates (search of 22 Nov 2026, Batch 3)
+
+No installed local model generates native low-poly or quad topology. One web search found recent research on native quad and quad-dominant generation:
+- QuadGPT, ICLR 2026, from a point cloud ([arXiv 2509.21420](https://arxiv.org/abs/2509.21420v2));
+- QuadLink ([arXiv 2605.16813](https://arxiv.org/abs/2605.16813));
+- Mesh-Pro;
+- Hunyuan TopGen;
+- a Meshy paper whose authors say code and weights "will be available".
+
+None of the results confirmed downloadable weights that run locally today, and no license was confirmed. MeshAnything and BPT appear only as citations.
+
+**Status:** candidates to check one by one, by repository and license. Nothing has been downloaded; a download needs the user's yes. Until one is proven, the Smart Mesh stage uses only the optional Tripo P2 provider, and the HD mesh plus retopo path covers production meshes.
+
 ## 7. What this means for God's Eye [Rec]
 
 1. **One subject per picture.** Tripo's own top tip matches the defect we measured: a picture with two views of one rock produced a hollow skin. God's Eye now isolates the largest subject before single-view generation. See [GODSEYE_HOLE_DIAGNOSIS.md](GODSEYE_HOLE_DIAGNOSIS.md).

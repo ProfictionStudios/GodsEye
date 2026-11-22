@@ -1,22 +1,20 @@
 # Pipeline state (checkpoint)
 
-Last updated 22 Nov 2026, at the end of Batch 2.
+Last updated 22 Nov 2026, at the end of Batch 3.
 
 | Batch | State | Evidence |
 |---|---|---|
-| 1. Audit, research, hole diagnosis | **Done** | Commit `f6a1347`; see [GODSEYE_TEST_RESULTS.md](GODSEYE_TEST_RESULTS.md) |
-| 2. Store, state machine, providers, context compiler, API | **Done** | `backend/app/pipeline/`; 16 tests; live run on the real backend, including a forced restart (see the test results) |
-| 3. Reference and reconstruction stages, pipeline UI | Not started. Subject isolation and the Reference and HD-mesh providers already exist (Batches 1 and 2) | — |
-| 4. Inspection, repair, gate | Not started. The Inspect stage (Blender measurements) and the fold and wall checks already exist | — |
+| 1. Audit, research, hole diagnosis | **Done** | Commit `f6a1347` |
+| 2. Store, state machine, providers, context, API | **Done** | Commit `ca395b5` |
+| 3. Pipeline UI, subject picker, multi-view, variants, optional Tripo provider | **Done** (see the test results) | `AssetPipeline.tsx`, `pipeline/tripo.py`; 22 pipeline tests; clicked through in the browser |
+| 4. Inspection report, repair, gate | Not started (Inspect stage, fold and wall checks exist) | — |
 | 5. Segmentation | Not started | — |
 | 6. Retopo and UV stages | Not started | — |
-| 7. Texture stage (explicit button) | Not started | — |
+| 7. Texture stage (explicit button) | Not started; the button is shown, disabled | — |
 | 8. Rig and animation | Not started | — |
 | 9. Export and engine paths | Not started | — |
-| 10. Regression A to G | Not started. Test D (resume after restart) passed live in Batch 2 | — |
+| 10. Regression A to G | Not started (Test D passed live in Batch 2) | — |
 
-**Live test project:** "Pillar rock (live test)", id `5e4bc84d869a4264`, in `E:\GodsEye\projects\projects.db`.
-- Reference v1: approved.
-- HD mesh v1: waiting for approval.
-- Two Inspect runs: one ended at the old WAITING state before the fix, the other at PASSED.
-- One Texture run: blocked.
+**Live projects** in `E:\GodsEye\projects\projects.db`:
+- "Pillar rock (live test)" `5e4bc84d869a4264`: reference v1 and HD mesh v1 approved (HD mesh approved in the UI). Textures are blocked only by "no approved uv yet".
+- "Rock sheet picker test": reference v1 (subject 2 of 2, picked in the UI), waiting for approval.

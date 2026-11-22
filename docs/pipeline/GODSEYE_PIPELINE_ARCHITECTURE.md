@@ -197,7 +197,34 @@ Endpoints:
 | GET | `/api/pipeline/versions/{vid}/file/{role}` | A version's file |
 | POST | `/api/pipeline/versions/{vid}/approve` or `/reject` | Approve or reject |
 
-The UI comes with Batch 3.
+## 3.8 What Batch 3 added (22 Nov 2026)
+
+**UI:** `frontend/src/components/AssetPipeline.tsx`, opened from the 3D page with **Asset Pipeline**.
+- Project list and a New asset form (spec fields).
+- Spec card: Demon writes the spec once.
+- One row per workflow stage:
+  - status, provider choice, the reason a stage cannot run, Run, real job progress, run history;
+  - Retry;
+  - versions with picture, preview, 3D inspection, measured checks, Approve and Reject;
+  - Compare for 2 or 3 mesh versions.
+- A visible **GENERATE TEXTURES** button that stays disabled with its reasons.
+- The Tripo panel.
+
+**Reference stage:**
+- A subject picker: `POST /api/pipeline/subjects` returns the boxes, the user clicks one, and `settings.subject` stores it.
+- Multi-view sets (`settings.views`): front required. Front, left, back and right go to a multi-view model; top and bottom are stored only.
+- Consistency checks are reported before generation: subject height against the front, background, lighting.
+
+**HD mesh:**
+- A multi-view reference sends its side views (`view_assets`).
+- `variants: 2..4` starts independent runs whose versions are compared in the UI.
+
+**Optional Tripo provider** (`app/pipeline/tripo.py`):
+- H3.1 for HD mesh, P2 for Smart mesh (quad or triangle, face budget from the spec).
+- Off by default. The key is DPAPI-encrypted and write-only; local-only mode refuses it.
+- Runs as job kind `tripo3d`. The remote task id is the checkpoint, so a retry polls it with no second charge.
+- Texture and PBR are always off (mesh-first).
+- `GET` and `POST /api/pipeline/tripo` read and change the setting.
 
 ## 4. Batches
 

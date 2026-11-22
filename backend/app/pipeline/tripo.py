@@ -1,0 +1,152 @@
+"""Optional Tripo cloud provider (API v3, docs/pipeline/GODSEYE_TRIPO_RESEARCH.md). Off by default; God's Eye never needs it.
+
+- The API key is DPAPI-encrypted in the secret store (name "tripo_api_key"); it is never returned to the browser or written to a log.
+- Refused in local-only mode, and when switched off in Settings (pipeline.tripo_enabled).
+- Runs as a God's Eye job (kind "tripo3d"), so it shows in the Task Manager and survives a restart: the remote task id is saved in
+  the job's params before polling, and a retry polls the same task instead of paying for a new one.
+- Mesh-first: texture and PBR are switched off in every request (the texture stage is separate).
+- Output URLs expire 5 minutes after success, so the files are downloaded at once and kept locally.
+
+Requests as documented (developers.tripo3d.com, read 22 Nov 2026): POST /files (multipart "file") -> data.file_token;
+POST /generation/image-to-model {"input": <file_token>, "model": ...}; POST /generation/multiview-to-model {"inputs": [{"front": token},
+...]}; GET /tasks/{id} -> data.status (queued, running, success, failed, cancelled; legacy banned, expired), progress, output.model_url,
+output.rendered_image_url, credits_consumed, error_code, error_message.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+from pathlib import Path
+
+import httpx
+
+from .. import config as C, db, jobs
+from ..aimanager import secretstore
+
+BASE = "https://openapi.tripo3d.com/v3"
+SECRET = "tripo_api_key"
+HD_MODEL = "v3.1-20260211"
+SMART_MODEL = "P2-20260801"
+POLL_S = 2.0
+TIMEOUT_S = 1800
+TERMINAL_BAD = {"failed", "cancelled", "banned", "expired"}
+STAGES = ["Upload pictures (Tripo)", "Generate (Tripo cloud)", "Download result"]
+TRANSPORT: httpx.AsyncBaseTransport | None = None     # tests put a fake transport here; nothing is ever sent to Tripo from tests
+
+
+def status() -> dict:
+    from ..aimanager import providers as P
+    enabled = bool((C.get_settings().get("pipeline") or {}).get("tripo_enabled"))
+    has_key = secretstore.has(SECRET)
+    local_only = bool(P.settings()["local_only"])
+    reason = ("local-only mode is on (Settings > AI Agent Manager), so no cloud provider runs" if local_only else
+              "the Tripo provider is switched off (it is off by default)" if not enabled else
+              "no Tripo API key is saved" if not has_key else "")
+    return {"enabled": enabled, "has_key": has_key, "local_only": local_only, "available": not reason, "reason": reason}
+
+
+def configure(enabled: bool | None = None, key: str | None = None, remove_key: bool = False) -> dict:
+    if key:
+        secretstore.save(SECRET, key)
+    if remove_key:
+        secretstore.delete(SECRET)
+    if enabled is not None:
+        cur = dict(C.get_settings().get("pipeline") or {})
+        cur["tripo_enabled"] = bool(enabled)
+        C.save_settings({"pipeline": cur})
+    return status()
+
+
+class TripoError(RuntimeError):
+    pass
+
+
+def _client() -> httpx.AsyncClient:
+    key = secretstore.get(SECRET)
+    if not key:
+        raise TripoError("no Tripo API key is saved")
+    return httpx.AsyncClient(base_url=BASE, headers={"Authorization": f"Bearer {key}"}, timeout=120, transport=TRANSPORT)
+
+
+async def _call(c: httpx.AsyncClient, method: str, url: str, **kw) -> dict:
+    """One API call with the documented retry rule: back off on 429 / 5xx (up to 5 times), never retry other 4xx."""
+    delay = 2.0
+    for attempt in range(6):
+        r = await c.request(method, url, **kw)
+        if r.status_code == 429 or r.status_code >= 500:
+            if attempt == 5:
+                break
+            await asyncio.sleep(float(r.headers.get("Retry-After") or delay))
+            delay = min(delay * 2, 30)
+            continue
+        try:
+            body = r.json()
+        except ValueError:
+            raise TripoError(f"Tripo answered HTTP {r.status_code} without JSON")
+        if r.status_code >= 400 or body.get("code", 0) != 0:
+            raise TripoError(f"Tripo error {body.get('code')} (HTTP {r.status_code}): {body.get('message') or ''} {body.get('suggestion') or ''}".strip())
+        return body.get("data") or {}
+    raise TripoError(f"Tripo kept answering HTTP {r.status_code} after 5 retries")
+
+
+async def run_job(j: dict):
+    """Job runner (kind "tripo3d"). params: pictures {view: path}, model, options, tripo_task (the checkpoint; no leading underscore,
+    because jobs.retry keeps only plain params)."""
+    p = j["params"]
+    out = C.CACHE_DIR / "tripo" / j["id"]
+    out.mkdir(parents=True, exist_ok=True)
+    async with _client() as c:
+        task = p.get("tripo_task")
+        if not task:
+            await jobs.emit(j, stage=0, progress=0.02, message="Uploading the picture(s) to Tripo")
+            tokens = {}
+            for view, path in (p.get("pictures") or {}).items():
+                with open(path, "rb") as f:
+                    d = await _call(c, "POST", "/files", files={"file": (Path(path).name, f, jobs.mime_of(path))})
+                tokens[view] = d["file_token"]
+            body = {"model": p["model"], "texture": False, "pbr": False, **(p.get("options") or {})}
+            if len(tokens) > 1:
+                body["inputs"] = [{v: t} for v, t in tokens.items()]
+                d = await _call(c, "POST", "/generation/multiview-to-model", json=body)
+            else:
+                body["input"] = tokens.get("front") or next(iter(tokens.values()))
+                d = await _call(c, "POST", "/generation/image-to-model", json=body)
+            task = d["task_id"]
+            p["tripo_task"], p["tripo_request"] = task, {k: v for k, v in body.items() if k not in ("input", "inputs")}
+            db.save_job(j)                                       # checkpoint: a retry polls this task instead of paying again
+            jobs.log_line(j, f"Tripo task {task} created ({p['model']}, views {', '.join(tokens)})")
+        else:
+            jobs.log_line(j, f"Continuing Tripo task {task} (no new request, no new credits)")
+        t0 = time.time()
+        while True:
+            jobs.check(j)
+            d = await _call(c, "GET", f"/tasks/{task}")
+            st = d.get("status")
+            if st == "success":
+                break
+            if st in TERMINAL_BAD:
+                raise TripoError(f"Tripo task {task} {st}: {d.get('error_code') or ''} {d.get('error_message') or ''}".strip())
+            await jobs.emit(j, stage=1, progress=0.05 + 0.85 * (float(d.get("progress") or 0) / 100), message=f"Tripo: {st} {d.get('progress') or 0}%")
+            if time.time() - t0 > TIMEOUT_S:
+                raise TripoError(f"Tripo task {task} did not finish within {TIMEOUT_S // 60} minutes (it is still {st}); retry polls it again")
+            await asyncio.sleep(POLL_S)
+        await jobs.emit(j, stage=2, progress=0.92, message="Downloading the result (Tripo links expire after 5 minutes)")
+        o = d.get("output") or {}
+        files = {}
+        for role, url in (("mesh", o.get("model_url")), ("preview", o.get("rendered_image_url"))):
+            if not url:
+                continue
+            ext = Path(httpx.URL(url).path).suffix or (".glb" if role == "mesh" else ".png")
+            async with httpx.AsyncClient(timeout=300, transport=TRANSPORT) as dl:
+                r = await dl.get(url)
+                r.raise_for_status()
+            f = out / f"{role}{ext}"
+            f.write_bytes(r.content)
+            files[role] = str(f)
+        if "mesh" not in files:
+            raise TripoError(f"Tripo task {task} succeeded but returned no model_url")
+    await jobs.finish(j, "done", result={"tripo": {"task_id": task, "model": p["model"], "credits_consumed": d.get("credits_consumed"),
+                                                  "request": p.get("tripo_request")}, "files": files})
+
+
+jobs.EXTRA_RUNNERS["tripo3d"] = run_job

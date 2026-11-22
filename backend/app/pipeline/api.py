@@ -6,7 +6,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from ..projectmemory import memory
-from . import context, providers, runner, states as S, store
+from . import context, providers, runner, states as S, store, tripo  # noqa: F401  tripo registers the "tripo3d" job kind
 from .stages import CATEGORIES, INPUT_MODES, STAGES, TARGETS, workflow
 
 router = APIRouter()
@@ -29,6 +29,17 @@ class RunReq(BaseModel):
     inputs: list[str] | None = None
     settings: dict = {}
     override: bool = False
+    variants: int = 1          # mesh stages: this many independent runs (each a version to compare)
+
+
+class SubjectsReq(BaseModel):
+    asset_id: str
+
+
+class TripoReq(BaseModel):
+    enabled: bool | None = None
+    key: str | None = None
+    remove_key: bool = False
 
 
 class Note(BaseModel):
@@ -70,18 +81,33 @@ def pipeline_project(pid: str):
     runs = store.runs(pid)
     vs = store.versions(pid)
     cur = (p.get("state") or {}).get("pipeline_current", {})
+    from .. import jobs
+    for v in vs:                                    # the newest deterministic validation travels with each version
+        vals = [x for x in store.validations(v["id"]) if x["kind"] == "deterministic"]
+        v["validation"] = {k: vals[-1][k] for k in ("passed", "checks", "created")} if vals else None
+    insp = {}
+    for r in runs:                                  # inspections are recorded on the inspected version
+        if r["stage"] == "inspect" and r.get("inputs"):
+            insp[r["inputs"][0]] = r["id"]
     out = []
     for w in workflow(p["spec"] or {}):
         st = STAGES[w["stage"]]
         mine = [r for r in runs if r["stage"] == st.key]
+        last = dict(mine[-1]) if mine else None
+        if last and last.get("job_id") and last["state"] in S.ACTIVE:
+            j = jobs._jobs.get(last["job_id"]) or {}
+            last["job"] = {k: j.get(k) for k in ("id", "status", "progress", "message", "stage", "stages")} if j else None
         _, problems = store.resolve_inputs(pid, st.key)
-        prov = providers.get(st.key)
-        av = prov.available()
-        out.append({**w, "description": st.description, "makes": st.output, "latest_run": mine[-1] if mine else None, "runs": len(mine),
+        lst = providers.REGISTRY[st.key]
+        av = lst[0].available()
+        out.append({**w, "description": st.description, "makes": st.output, "needs": st.needs, "takes": st.takes,
+                    "latest_run": last, "runs": [{k: r[k] for k in ("id", "state", "label", "attempt", "provider", "created", "error", "outputs")}
+                                                 for r in mine[-8:]],
                     "versions": [v for v in vs if v["kind"] == st.output] if st.output else [],
-                    "ready": not problems and av["ok"], "blocked_by": problems + ([] if av["ok"] else [av["reason"]]),
-                    "provider": prov.describe()})
-    return {"project": p, "current": cur, "stages": out, "events": memory.events(pid, 40)}
+                    "ready": not problems and any(pp.available()["ok"] for pp in lst),
+                    "blocked_by": problems + ([] if any(pp.available()["ok"] for pp in lst) else [av["reason"]]),
+                    "providers": [pp.describe() for pp in lst]})
+    return {"project": p, "current": cur, "stages": out, "inspected": insp, "events": memory.events(pid, 40)}
 
 
 @router.post("/api/pipeline/projects/{pid}/spec")
@@ -104,11 +130,44 @@ def pipeline_context(pid: str, stage: str):
 
 @router.post("/api/pipeline/projects/{pid}/stages/{stage}/run")
 async def pipeline_run(pid: str, stage: str, b: RunReq):
+    """One run, or with variants > 1 (mesh stages only) several independent runs whose versions can be compared: {"runs": [...]}."""
     _need(pid)
+    n = max(1, min(4, int(b.variants or 1)))
+    if n > 1 and stage not in ("hd_mesh", "prod_mesh"):
+        raise HTTPException(400, "variants are for the mesh generation stages only")
     try:
-        return await runner.start(pid, stage, provider=b.provider, inputs=b.inputs, settings=b.settings, override=b.override)
+        runs = [await runner.start(pid, stage, provider=b.provider, inputs=b.inputs, override=b.override,
+                                   settings={**b.settings, **({"variant": k + 1, "variants": n} if n > 1 else {})}) for k in range(n)]
     except KeyError as e:
         raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return runs[0] if n == 1 else {"runs": runs}
+
+
+@router.post("/api/pipeline/subjects")
+async def pipeline_subjects(b: SubjectsReq):
+    """Separate subjects in an uploaded picture (largest first, boxes in pixels) so the user can pick which one to build."""
+    from .. import db
+    a = db.get_asset(b.asset_id)
+    if not a:
+        raise HTTPException(404, "picture not found")
+    found = await providers.detect_subjects(a["path"], f"pick_{b.asset_id}")
+    return {**found, "asset_id": b.asset_id, "url": f"/api/assets/{b.asset_id}/file"}
+
+
+@router.get("/api/pipeline/tripo")
+def pipeline_tripo():
+    from . import tripo
+    return tripo.status()
+
+
+@router.post("/api/pipeline/tripo")
+def pipeline_tripo_set(b: TripoReq):
+    """Switch the optional Tripo provider on or off and save / remove its API key (DPAPI). The key is never sent back."""
+    from . import tripo
+    try:
+        return tripo.configure(b.enabled, b.key, b.remove_key)
     except ValueError as e:
         raise HTTPException(400, str(e))
 

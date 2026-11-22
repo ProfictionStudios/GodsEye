@@ -33,6 +33,17 @@ Each check is stored in `validations.checks` as name, measured value, limit, pas
 | Shortest side, recommended | At least 512 px (Tripo product docs) | No: reported |
 | Separate subjects | Exactly 1 (BiRefNet mask, or the background colour) | Yes |
 
+**Multi-view reference sets** (Batch 3)
+- Every picture check above runs for each view.
+- Then these checks are reported, not blocking, so they warn before generation:
+
+| Check | Limit |
+|---|---|
+| Subject height of left, back and right against the front | 0.75 to 1.25 |
+| Background colour against the front (summed RGB difference) | 60 or less |
+| Subject mean brightness against the front | 40 or less |
+| Views a multi-view model receives | Front plus at least one side; top and bottom are stored only, because no installed model takes them |
+
 **Mesh** (measured by `backend/blender/inspect_mesh.py` after merging seam duplicates; 8 s on a 700k-triangle mesh)
 
 | Check | Limit | Gate |

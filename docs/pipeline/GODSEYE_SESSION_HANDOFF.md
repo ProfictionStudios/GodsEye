@@ -45,12 +45,15 @@ Then:
 
 ## 4. Next step
 
-Batch 2 (the pipeline store, runner, providers, context and API) is done. It is described in the architecture §3.7, and its tests are in `backend/tests/test_pipeline.py`.
+Batches 2 and 3 are done (architecture §3.7 and §3.8). The UI is `frontend/src/components/AssetPipeline.tsx`; the tests are in `backend/tests/test_pipeline.py`.
 
-Start **Batch 3**:
-1. The 3D Asset Pipeline UI in the 3D page: project list and create form, stage rows (status, provider, Run, Approve, Reject, Retry, versions, checks), and the viewer for mesh versions.
-2. A Reference stage subject picker and a consistency warning for multi-view sets.
-3. HD-mesh variants (two seeds) with comparison.
-4. Evaluate a local Smart Mesh option (no download without the user's yes) and the optional Tripo provider (a DPAPI-stored key, off by default).
+Start **Batch 4** (inspection, repair, gate):
+1. A per-version inspection report in the UI (all measures from `inspect_mesh.py`, plus self-intersections).
+2. Repair operations as new versions, each measured before and after, with rollback if worse:
+   - merge seam duplicates, remove fragments, fix normals, fill small holes;
+   - a solid-from-skin repair for hollow skins.
+3. Quick Cap for open parts.
+4. A gate before retopo and UV.
+5. Hide or link library models made by pipeline HD runs (pending issue 14).
 
 Push to GitHub after every task (`git push origin main`): the user asked for this on 22 Nov 2026.

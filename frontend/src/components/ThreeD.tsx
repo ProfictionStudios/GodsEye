@@ -9,6 +9,7 @@ import { BlenderSection, UnityProjectSection } from "./Handoff";
 import { CopyPath, JobProgress } from "./Media";
 import { Toggle } from "./ui";
 import AllSides from "./AllSides";
+import AssetPipeline from "./AssetPipeline";
 
 const fmt = (n?: number | null) => (n == null ? "—" : n.toLocaleString());
 const BUDGETS = [["low", "Low", "about 2,000 quads, mobile / background props"], ["medium", "Medium", "about 6,000 quads, most game props"],
@@ -273,7 +274,7 @@ function BuildsStrip({ onFinished }: { onFinished: () => void }) {
 
 export default function ThreeDGenerator() {
   const { openModel3d, status, setPage } = useApp();
-  const [view, setView] = useState<"library" | "new" | "model" | "allsides">("library");
+  const [view, setView] = useState<"library" | "new" | "model" | "allsides" | "pipeline">("library");
   const [lib, setLib] = useState<any[]>([]);
   const [sel, setSel] = useState<string | null>(null);
   const [detail, setDetail] = useState<any>(null);
@@ -463,7 +464,8 @@ export default function ThreeDGenerator() {
       <div className="page-in flex h-full min-w-0 flex-1 flex-col">
         <header className="flex h-12 shrink-0 items-center justify-between border-b border-line px-5">
           <div className="flex items-center gap-2 text-[14px]"><Box size={16} className="text-gold" /><span className="font-medium">3D models</span><span className="text-[12px] text-faint">{lib.length}</span></div>
-          <div className="flex gap-2"><button className="btn !py-1.5 text-xs" onClick={() => setView("allsides")}><Layers size={14} /> All Sides</button>
+          <div className="flex gap-2"><button className="btn !py-1.5 text-xs" onClick={() => setView("pipeline")} title="One asset, stage by stage: reference, HD mesh, inspection, ... every output a version with measured checks"><Layers size={14} /> Asset Pipeline</button>
+          <button className="btn !py-1.5 text-xs" onClick={() => setView("allsides")}><Layers size={14} /> All Sides</button>
           <button className="btn btn-gold !py-1.5 text-xs" onClick={() => setView("new")}><Plus size={14} /> New model</button></div>
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto p-6">
@@ -487,6 +489,9 @@ export default function ThreeDGenerator() {
   }
 
   // ------------------------------------------------------------ new model
+  if (view === "pipeline") {
+    return <AssetPipeline onBack={() => { setView("library"); refreshLib(); }} />;
+  }
   if (view === "allsides") {
     return <AllSides onBack={() => setView("library")} onOpenModel={(n) => { refreshLib(); openModel(n); }}
       onOpenParts={(id) => { try { localStorage.setItem("refstudio.open", id); } catch { /* private window */ } window.dispatchEvent(new CustomEvent("ge-open-refstudio", { detail: id })); setPage("refstudio"); }} />;
