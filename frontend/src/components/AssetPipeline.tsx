@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, Check, ChevronDown, ChevronRight, Cloud, Layers, Loader2, Lock, Plus, RefreshCw, Sparkles, Upload, X } from "lucide-react";
 import { api } from "../api";
-import { ACTIVE, pipeline, type PCheck, type PDetail, type PNew, type PProject, type PStage, type PSubjects, type PTripo, type PVersion } from "../pipelineApi";
+import { ACTIVE, pipeline, type PCheck, type PDetail, type PNew, type PProject, type PRepairPlan, type PStage, type PSubjects, type PTripo, type PVersion } from "../pipelineApi";
 import InspectViewer from "./InspectViewer";
 import { Toggle } from "./ui";
 
@@ -46,10 +46,38 @@ function Checks({ checks }: { checks: PCheck[] }) {
   );
 }
 
+// The full inspection of a mesh version (backend/blender/inspect_mesh.py), every number as measured.
+function Measurements({ r }: { r: Record<string, any> }) {
+  const w = r.walls || {};
+  const sx = r.self_intersections || {};
+  const rows: [string, unknown][] = [
+    ["vertices (after merging seams)", r.vertices], ["faces", `${fmt(r.faces)} (${fmt(r.triangles)} tris, ${fmt(r.quads)} quads, ${fmt(r.ngons)} n-gons)`],
+    ["edges", r.edges], ["open edges", r.boundary_edges], ["non-manifold edges", r.non_manifold_edges], ["wire edges", r.wire_edges],
+    ["inconsistently wound edges", r.inconsistent_winding_edges], ["degenerate faces", r.degenerate_faces],
+    ["duplicate vertices (seams)", r.duplicate_vertices], ["non-finite vertices", r.nonfinite_vertices],
+    ["self-intersections", `${fmt(sx.pairs)} pairs, ${((sx.share || 0) * 100).toFixed(2)}% of faces`],
+    ["connected pieces", `${fmt(r.components)} (${fmt(r.components_closed)} closed)`], ["signed volume (m³)", r.signed_volume_m3],
+    ["surface area (m²)", r.area_m2], ["size (m)", r.dimensions_m],
+    ["walls p10 / p50 / p90 (mm)", w.wall_mm_p10_p50_p90], ["thin walls (under 1% of size)", w.thin_share !== undefined ? `${(w.thin_share * 100).toFixed(1)}%` : "—"],
+    ["cavity enclosure (skin from 0.9)", w.enclosure_median], ["objects / materials / images / UV layers", `${r.objects} / ${r.materials} / ${r.images} / ${r.uv_layers}`],
+  ];
+  return (
+    <div className="mt-2 rounded border border-line/60 p-2 text-[11.5px]">
+      <table className="w-full"><tbody>{rows.map(([k, val]) => (
+        <tr key={k} className="border-t border-line/40 first:border-0"><td className="py-0.5 pr-2 text-mute">{k}</td><td className="py-0.5 text-right">{val === undefined || val === null ? "—" : fmt(val)}</td></tr>
+      ))}</tbody></table>
+      {Array.isArray(r.largest_components) && r.largest_components.length > 1 && (
+        <div className="mt-1 text-faint">Largest pieces: {r.largest_components.slice(0, 6).map((c: any) => `${fmt(c.faces)} faces${c.open_edges ? `, ${c.open_edges} open` : ""}`).join(" · ")}</div>
+      )}
+    </div>
+  );
+}
+
 function VersionCard({ v, waiting, compare, onCompare, onAction }: {
-  v: PVersion; waiting: boolean; compare: boolean; onCompare?: () => void; onAction: (a: "approve" | "reject") => void;
+  v: PVersion; waiting: boolean; compare: boolean; onCompare?: () => void; onAction: (a: "approve" | "reject" | "restore") => void;
 }) {
   const [show3d, setShow3d] = useState(false);
+  const [meas, setMeas] = useState(false);
   const mesh = v.files.find((f) => f.role === "mesh");
   const pic = v.files.find((f) => f.role === "picture") || v.files.find((f) => f.role === "preview");
   const views = v.files.filter((f) => f.role.startsWith("view_"));
@@ -62,6 +90,7 @@ function VersionCard({ v, waiting, compare, onCompare, onAction }: {
       <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
         <span className="font-medium">{v.kind.replace("_", " ")} v{v.number}</span>
         <span className={`rounded px-1.5 py-0.5 text-[10.5px] ${badge[1]}`}>{badge[0]}</span>
+        {v.current && <span className="rounded bg-ok/15 px-1.5 py-0.5 text-[10.5px] text-ok">current</span>}
         <span className="text-faint">{v.provider}{v.model ? ` · ${v.model}` : ""}</span>
         {onCompare && <label className="ml-auto flex cursor-pointer items-center gap-1 text-[11px] text-mute"><input type="checkbox" checked={compare} onChange={onCompare} /> compare</label>}
       </div>
@@ -76,11 +105,17 @@ function VersionCard({ v, waiting, compare, onCompare, onAction }: {
         : <div className="mt-2 text-[11.5px] text-faint">{mesh.name}: the browser viewer shows GLB only; open it in Blender.</div>)}
       {show3d && glb && <InspectViewer url={pipeline.file(v.id, "mesh")} className="mt-2 h-[380px]" />}
       {v.validation ? <Checks checks={v.validation.checks} /> : <div className="mt-2 text-[11.5px] text-faint">Not measured yet.</div>}
+      {v.validation?.report && <button className="mt-1 text-[11px] text-faint hover:text-ink" onClick={() => setMeas(!meas)}>{meas ? "Hide measurements" : "All measurements"}</button>}
+      {meas && v.validation?.report && <Measurements r={v.validation.report} />}
       {waiting && v.status === "validated" && !v.approved && (
         <div className="mt-2 flex gap-2">
           <button className="btn btn-gold !py-1 text-xs" onClick={() => onAction("approve")}><Check size={13} /> Approve</button>
           <button className="btn !py-1 text-xs" onClick={() => onAction("reject")}><X size={13} /> Reject</button>
         </div>
+      )}
+      {v.approved && !v.current && !v.stale && (
+        <button className="btn mt-2 !py-1 text-xs" onClick={() => onAction("restore")} title="Make this approved version the current one again; what was made from the other version becomes stale (kept)">
+          <RefreshCw size={12} /> Make current</button>
       )}
     </div>
   );
@@ -146,10 +181,52 @@ function ReferenceInput({ multi, busy, onRun }: { multi: boolean; busy: boolean;
   );
 }
 
+const OP_LABEL: Record<string, string> = {
+  merge_seams: "Merge seam vertices", remove_degenerate: "Remove zero-area faces", fix_non_manifold: "Cut non-manifold edges",
+  remove_fragments: "Remove loose fragments", fill_holes: "Fill small holes", quick_cap: "Quick Cap every hole (flat)",
+  fix_normals: "Make every face point outward", thicken_skin: "Thicken hollow skin into a closed shell",
+};
+
+function RepairControls({ pid, refresh, busy, canRun, onRun }: { pid: string; refresh: number; busy: boolean; canRun: boolean;
+  onRun: (settings: Record<string, unknown>) => void }) {
+  const [plan, setPlan] = useState<PRepairPlan | null>(null);
+  const [ops, setOps] = useState<string[]>([]);
+  const [holes, setHoles] = useState(64);
+  const [skin, setSkin] = useState(1.5);
+  useEffect(() => {
+    pipeline.repairPlan(pid).then((p) => { setPlan(p); setOps(p.plan.map((x) => x.op)); }).catch(() => setPlan(null));
+  }, [pid, refresh]);
+  if (!plan) return null;
+  return (
+    <div className="mt-3 text-[12px]">
+      {plan.version && <div className="text-mute">From the newest inspection of {plan.version.kind.replace("_", " ")} v{plan.version.number}:</div>}
+      {plan.note && <div className="text-warn">{plan.note}</div>}
+      {plan.plan.length === 0 && !plan.note && <div className="text-ok">The inspection found nothing a deterministic repair can improve.</div>}
+      {plan.plan.map((p) => (
+        <label key={p.op} className="mt-1 flex cursor-pointer items-start gap-2">
+          <input type="checkbox" className="mt-0.5" checked={ops.includes(p.op)} onChange={() => setOps((o) => (o.includes(p.op) ? o.filter((x) => x !== p.op) : [...o, p.op]))} />
+          <span><span className="text-ink">{OP_LABEL[p.op] || p.op}</span> <span className="text-faint">· {p.reason}</span></span>
+        </label>
+      ))}
+      {plan.unrepairable.map((u, i) => <div key={i} className="mt-1 text-bad">{u}</div>)}
+      {plan.plan.length > 0 && (
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+          {ops.includes("fill_holes") && <label className="text-mute">largest hole to fill (edges) <input type="number" min={3} className="field ml-1 inline !w-20 !py-0.5" value={holes} onChange={(e) => setHoles(+e.target.value)} /></label>}
+          {ops.includes("thicken_skin") && <label className="text-mute">skin thickening (voxels) <input type="number" step={0.5} min={1} max={4} className="field ml-1 inline !w-16 !py-0.5" value={skin} onChange={(e) => setSkin(+e.target.value)} /></label>}
+          <button className="btn btn-gold !py-1.5 text-xs" disabled={!canRun || busy || ops.length === 0}
+            onClick={() => onRun({ ops: plan.plan.map((p) => p.op).filter((o) => ops.includes(o)), max_hole_edges: holes, skin_voxels: skin })}>
+            Repair as a new version</button>
+          <span className="text-[11px] text-faint">The input is never changed. A result that measures worse is not used.</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Compare({ versions }: { versions: PVersion[] }) {
   const pick = (v: PVersion, name: string) => v.validation?.checks.find((c) => c.name.startsWith(name))?.value;
   const rows: [string, string][] = [["triangles", "triangles"], ["hollow skin", "hollow skin"], ["open edges", "open edges"], ["non-manifold", "non-manifold edges"],
-    ["components", "connected components"], ["volume (m³)", "signed volume"], ["size (m)", "size (m)"]];
+    ["self-intersecting faces", "self-intersecting"], ["components", "connected components"], ["volume (m³)", "signed volume"], ["size (m)", "size (m)"]];
   return (
     <div className="mt-3 rounded-lg border border-gold/40 p-3">
       <div className="mb-2 text-[12.5px] font-medium">Compare {versions.map((v) => `v${v.number}`).join(" and ")}</div>
@@ -173,7 +250,7 @@ function Compare({ versions }: { versions: PVersion[] }) {
 
 function StageRow({ s, d, busy, onRun, onRetry, onVersion }: {
   s: PStage; d: PDetail; busy: boolean; onRun: (stage: string, b: { provider?: string; settings?: Record<string, unknown>; variants?: number }) => void;
-  onRetry: (rid: string) => void; onVersion: (vid: string, a: "approve" | "reject") => void;
+  onRetry: (rid: string) => void; onVersion: (vid: string, a: "approve" | "reject" | "restore") => void;
 }) {
   const r = s.latest_run;
   const [open, setOpen] = useState((!!r && r.state !== "APPROVED") || (!r && s.ready));
@@ -224,7 +301,9 @@ function StageRow({ s, d, busy, onRun, onRetry, onVersion }: {
             <button className="btn btn-gold mt-3 !px-5 !py-2 text-sm tracking-wide" disabled={!canRun} onClick={() => onRun("texture", { provider: prov })}
               title={canRun ? "" : [...s.blocked_by].join("\n")}><Sparkles size={15} /> GENERATE TEXTURES</button>
           )}
-          {!["reference", "hd_mesh", "prod_mesh", "texture"].includes(s.stage) && (
+          {s.stage === "repair" && <RepairControls pid={d.project.id} refresh={d.events.length} busy={busy} canRun={!!p?.available && !active}
+            onRun={(settings) => onRun("repair", { provider: prov, settings })} />}
+          {!["reference", "hd_mesh", "prod_mesh", "texture", "repair"].includes(s.stage) && (
             <button className="btn btn-gold mt-3 !py-1.5 text-xs" disabled={!canRun} onClick={() => onRun(s.stage, { provider: prov })}>
               {s.stage === "inspect" ? "Inspect newest mesh" : `Run ${s.title}`}</button>
           )}
@@ -396,7 +475,7 @@ export default function AssetPipeline({ onBack }: { onBack: () => void }) {
                     <StageRow key={s.stage} s={s} d={d} busy={busy}
                       onRun={(stage, b) => act(() => pipeline.run(d.project.id, stage, b))}
                       onRetry={(rid) => act(() => pipeline.retry(rid))}
-                      onVersion={(vid, a) => act(() => (a === "approve" ? pipeline.approve(vid) : pipeline.reject(vid)))} />
+                      onVersion={(vid, a) => act(() => (a === "approve" ? pipeline.approve(vid) : a === "restore" ? pipeline.approve(vid, "restored as the current version") : pipeline.reject(vid)))} />
                   ))}
                   <details className="card p-4 text-[12px]">
                     <summary className="cursor-pointer text-mute">Project history ({d.events.length})</summary>

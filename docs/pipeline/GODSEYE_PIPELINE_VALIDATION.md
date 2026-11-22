@@ -57,6 +57,37 @@ Each check is stored in `validations.checks` as name, measured value, limit, pas
 | Non-manifold edges | 0 | Only for the 3D-print target |
 | Inconsistent winding, degenerate faces, components (and how many are closed), signed volume | — | No: reported |
 
+## Batch 4 measures and gates
+
+| Check | Measure | Limit | Gate | How the limit was set |
+|---|---|---|---|---|
+| Self-intersections | Triangle pairs that cross without sharing a vertex (BVH overlap of the mesh with itself), as a share of faces | At most 5% | Yes | Crumpled meshes 11.5–11.6%. Good meshes: chest 0%, pillar 0.04%, Funko 0.99%, assembled fan 1.85% |
+| Hollow skin | 50% or more of sampled walls under 1% of the size, **and** median cavity enclosure at least 0.9 (share of 26 directions next to a thin wall that meet the mesh) | Not a skin | Yes | Rock skin: enclosure 0.962. Fan: 0.69 (raw) and 0.65 (game). Solid models: thin walls 0–10% |
+
+**Repair comparison** (`validators.repair_checks`, added to every repaired version). A failure means the repair is never made current: the input stays current, which is the rollback.
+
+| Check | Limit |
+|---|---|
+| Open edges | No more than before |
+| Non-manifold edges | No more than before |
+| Self-intersection share | No more than before + 0.001 |
+| Largest side change | Within 3% of the size (plus 2.2× the thickening, for a skin) |
+| Surface moved (p95, sampled result vertices to the input surface) | Within 1% of the size (skin: 1.2× the thickening + 0.5%) |
+| At least one measured improvement | — |
+
+**Repair plan** (`validators.repair_plan`), decided from the inspection numbers, never by a language model:
+
+| Measurement | Operation |
+|---|---|
+| Degenerate faces | `remove_degenerate` |
+| Non-manifold edges | `fix_non_manifold` |
+| Pieces under 1% of the faces | `remove_fragments` |
+| Open edges | `fill_holes`, holes of 64 edges or fewer (`quick_cap` for the print target) |
+| Inconsistent winding | `fix_normals` |
+| Hollow skin | `thicken_skin` |
+
+`merge_seams` comes first whenever anything is planned. Crumpled surfaces that are not skins are reported as not deterministically repairable.
+
 ## How the fold limit was set (measured 22 Nov 2026)
 
 | Game mesh | Folded share |

@@ -70,6 +70,10 @@ async def validate_version(v: dict, spec: dict, run_id: str | None) -> dict:
         rep = await validators.inspect(store.file_path(v, "mesh"))
         checks = [validators.chk("files unchanged since stored (SHA-256)", store.intact(v), "all match", store.intact(v))]
         checks += validators.mesh_checks(rep, spec.get("target") or "general")
+        if v["kind"] == "repaired_mesh" and v.get("parent_id"):
+            # measured against its input: a repair that made anything worse never becomes current (the input stays: the rollback)
+            before = validators.last_report(v["parent_id"]) or await validators.inspect(store.file_path(store.version(v["parent_id"]), "mesh"))
+            checks += validators.repair_checks(before, rep, (v.get("settings") or {}).get("repair") or {})
         summary = json.dumps(rep)
     else:
         checks = [validators.chk("files unchanged since stored (SHA-256)", store.intact(v), "all match", store.intact(v))]
@@ -107,7 +111,10 @@ async def finish(rid: str, res: providers.Result, ctx: providers.RunContext | No
         store.set_version(v["id"], status="failed_validation" if failed else "validated")
     if failed:
         store.transition(rid, S.FAILED, "validation failed: " + "; ".join(failed), error="validation failed: " + "; ".join(failed))
-        out = store.transition(rid, S.RETRY, "the outputs are kept as failed versions; change the input or settings and retry")
+        rolled = any(v["kind"] == "repaired_mesh" for v in made)
+        out = store.transition(rid, S.RETRY, "the repair is not better than its input, so the input stays the current mesh (nothing was "
+                                             "replaced); try other repair options" if rolled else
+                               "the outputs are kept as failed versions; change the input or settings and retry")
     else:
         n = sum(len(v["checks"]) for v in vals)
         if made:

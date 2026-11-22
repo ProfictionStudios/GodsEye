@@ -106,6 +106,23 @@ Left to right:
 | `rock_pillar_game` (one view, defaults) | Solid. QuadriFlow succeeded: 55,484 triangles, folded 0.01% ([preview](evidence/rock_single_view_game_mesh.png)) |
 | `rock_pillar_generate_only` | Generator output unchanged, solid |
 
+## Correction in Batch 4 (22 Nov 2026)
+
+The Batch 1 hollow-skin route reduced the skin directly. It looked clean, but the new self-intersection measure (BVH overlap) showed that its two 0.8 mm walls crossed each other: **1,434 crossing triangle pairs, 11.6% of faces**.
+
+The route was changed. The skin is now thickened outward along its normals by 1.5 voxels into a closed shell, then takes the normal voxel and QuadriFlow route, fitted to the thickened shell. The bake still reads the original surface.
+
+| Measure | Rebuild of `rock_formation` (Medium, Strong): Batch 1 | Batch 4 |
+|---|---|---|
+| Topology | 12,000 triangles | **5,804 quads** (QuadriFlow succeeded) |
+| Crossing faces | 11.6% | **0%** |
+| Open / non-manifold edges | 0 / 0 | 0 / 0 |
+| Surface offset | none | 6.7 mm outward (0.6% of size), reported in the model's warnings |
+
+Batch 4 also sharpened the hollow-skin test. Thin walls alone also describe a fan (blades, grille: 55% thin), so a skin now also needs a closed cavity behind its thin walls: the median share of directions that meet the mesh is 0.96 for the rock, against 0.65–0.69 for the fan; the line is 0.9. Without this, a fan rebuild would have been sent down the skin route.
+
+Backups: `cache\backups\rock_formation_before_thinshell_20261122-200644` and `rock_formation_before_thicken_20261122-213134`.
+
 Still open: see [GODSEYE_PENDING_ISSUES.md](GODSEYE_PENDING_ISSUES.md).
 - A hollow skin's game mesh is triangles, with both walls kept.
 - A quad rebuild of such a skin needs a solid first. A shell-to-solid prototype failed because the cavity opens at the base: 85% of faces were "visible from outside".

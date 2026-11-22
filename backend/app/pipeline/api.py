@@ -82,9 +82,16 @@ def pipeline_project(pid: str):
     vs = store.versions(pid)
     cur = (p.get("state") or {}).get("pipeline_current", {})
     from .. import jobs
+    import json as _json
     for v in vs:                                    # the newest deterministic validation travels with each version
         vals = [x for x in store.validations(v["id"]) if x["kind"] == "deterministic"]
         v["validation"] = {k: vals[-1][k] for k in ("passed", "checks", "created")} if vals else None
+        if vals and (vals[-1].get("summary") or "").startswith("{"):
+            try:
+                v["validation"]["report"] = _json.loads(vals[-1]["summary"])     # the full inspection measurements
+            except ValueError:
+                pass
+        v["current"] = cur.get(v["group"]) == v["id"]
     insp = {}
     for r in runs:                                  # inspections are recorded on the inspected version
         if r["stage"] == "inspect" and r.get("inputs"):
@@ -143,6 +150,23 @@ async def pipeline_run(pid: str, stage: str, b: RunReq):
     except ValueError as e:
         raise HTTPException(400, str(e))
     return runs[0] if n == 1 else {"runs": runs}
+
+
+@router.get("/api/pipeline/projects/{pid}/repair-plan")
+def pipeline_repair_plan(pid: str):
+    """What the Repair stage would do to the newest mesh, from its newest inspection (no inspection yet: say so)."""
+    from . import validators
+    p = _need(pid)
+    v = store.newest(pid, "geometry")
+    if not v:
+        return {"version": None, "plan": [], "unrepairable": [], "note": "no mesh yet"}
+    rep = validators.last_report(v["id"])
+    if not rep:
+        return {"version": {"id": v["id"], "kind": v["kind"], "number": v["number"]}, "plan": [], "unrepairable": [],
+                "note": "this mesh has no inspection yet: run Inspect first"}
+    target = (p["spec"] or {}).get("target") or "general"
+    return {"version": {"id": v["id"], "kind": v["kind"], "number": v["number"]}, "plan": validators.repair_plan(rep, target),
+            "unrepairable": validators.unrepairable(rep), "note": ""}
 
 
 @router.post("/api/pipeline/subjects")

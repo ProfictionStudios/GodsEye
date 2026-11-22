@@ -226,6 +226,26 @@ Endpoints:
 - Texture and PBR are always off (mesh-first).
 - `GET` and `POST /api/pipeline/tripo` read and change the setting.
 
+## 3.9 What Batch 4 added (22 Nov 2026)
+
+**Inspection** (`backend/blender/inspect_mesh.py`):
+- Self-intersections, measured with a BVH overlap.
+- A cavity-enclosure test for hollow skins.
+- The full report shows in the UI under "All measurements".
+
+**Repair stage** (provider `blender_repair`, `backend/blender/repair_mesh.py`):
+- Operations: `merge_seams`, `remove_degenerate`, `fix_non_manifold`, `remove_fragments`, `fill_holes`, `quick_cap`, `fix_normals`, `thicken_skin`.
+- The plan comes from the newest inspection (`GET /api/pipeline/projects/{pid}/repair-plan`); the user can untick operations.
+- Each result is a new version, measured against its input (`repair_checks`). A worse result is never made current: the run ends RETRY_REQUIRED and the input stays current.
+
+**Restore:** "Make current" on an approved older version calls approve again. What was made from the other version becomes stale and is kept.
+
+**Library import** (provider `library_import` on the HD-mesh stage): brings an existing library mesh in for inspection and repair. Importing without a reference is recorded as a gate override.
+
+**Rebuild route** (`process.py run_retopo`): hollow skins are thickened and then rebuilt with QuadriFlow. The game mesh of a skin is checked for crossing faces (`jobs.retopo_into`).
+
+**Library:** `/api/3d/models` hides meshes made by pipeline runs (`report.json pipeline_run`) unless `?all=true`.
+
 ## 4. Batches
 
 | Batch | Delivers | Done when (tests) |

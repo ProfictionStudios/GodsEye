@@ -217,6 +217,29 @@ class LocalHDMesh(Provider):
                                               "as the generator made it.")])
 
 
+class LibraryImport(Provider):
+    """An existing mesh from the 3D library as an HD-mesh version (to inspect and repair meshes made before the pipeline).
+    settings: library_model (folder name), which = source (the generator's original) | game (the game mesh). Only library models,
+    never an arbitrary file path. The stage normally needs an approved reference; importing without one is recorded as an override."""
+    key, stage, title = "library_import", "hd_mesh", "Import a mesh from the 3D library"
+
+    async def run(self, ctx: RunContext) -> Result:
+        from .. import config as C
+        name = str(ctx.settings.get("library_model") or "")
+        d = C.MODELS3D / name
+        if not name or "/" in name or "\\" in name or name.startswith(".") or not d.is_dir():
+            raise ValueError("settings.library_model must name a model folder in the 3D library")
+        which = ctx.settings.get("which", "source")
+        f = d / "source" / "comfyui_original.glb" if which == "source" else d / "model.glb"
+        if not f.is_file():
+            raise ValueError(f"{name} has no {which} mesh ({f.name})")
+        files = [{"src": str(f), "role": "mesh", "name": f"{name}_{which}.glb"}]
+        if (d / "preview.png").is_file():
+            files.append({"src": str(d / "preview.png"), "role": "preview", "name": "preview.png"})
+        return Result(outputs=[Output("hd_mesh", files, model=f"library: {name} ({which})", settings={"library_model": name, "which": which},
+                                      summary=f"Imported from the 3D library: {name}, {'the generator original' if which == 'source' else 'the game mesh'}.")])
+
+
 # ------------------------------------------------------------------ Tripo (optional cloud)
 class TripoMesh(Provider):
     """Tripo API v3 as an optional provider: H3.1 for the HD mesh stage, P2 (Smart Mesh, quads or triangles with a face budget) for
@@ -280,6 +303,44 @@ class TripoMesh(Provider):
                                               "untextured (the texture stage is separate).")])
 
 
+# ------------------------------------------------------------------ repair
+class LocalRepair(Provider):
+    """Deterministic repairs in the 3D Engine (backend/blender/repair_mesh.py) on the newest mesh. settings: ops = "auto" (from the
+    newest inspection of the input: validators.repair_plan) or a list; max_hole_edges, fragment_share, skin_voxels. The result is a new
+    version measured against its input; the runner keeps it out of use when it is worse (repair_checks)."""
+    key, stage, title = "blender_repair", "repair", "3D Engine repair (Blender, deterministic)"
+
+    def available(self) -> dict:
+        from ..services import find_blender
+        return {"ok": bool(find_blender()), "reason": "" if find_blender() else "3D Engine (Blender) is not installed"}
+
+    async def run(self, ctx: RunContext) -> Result:
+        import asyncio
+        v = ctx.inputs[0]
+        path = store.file_path(v, "mesh")
+        if not path:
+            raise ValueError(f"{v['kind']} v{v['number']} has no mesh file")
+        before = validators.last_report(v["id"]) or await validators.inspect(path)
+        target = ctx.spec.get("target") or "general"
+        want = ctx.settings.get("ops") or "auto"
+        plan = validators.repair_plan(before, target)
+        ops = [p["op"] for p in plan] if want == "auto" else list(want)
+        if not ops:
+            raise ValueError("the newest inspection found nothing a deterministic repair can improve"
+                             + ("; " + "; ".join(validators.unrepairable(before)) if validators.unrepairable(before) else ""))
+        out = Path(tempfile.mkdtemp(prefix="ge_rep_")) / "repaired.glb"
+        opts = {k: ctx.settings[k] for k in ("max_hole_edges", "fragment_share", "skin_voxels") if k in ctx.settings}
+        rep = await asyncio.to_thread(validators.repair_file, path, out, ops, opts)
+        steps = "; ".join(f"{s['op']}: " + ", ".join(f"{k} {val}" for k, val in s.items() if k not in ("op", "after")) for s in rep["steps"])
+        return Result(outputs=[Output("repaired_mesh", [{"src": str(out), "role": "mesh", "name": "repaired.glb"}], model="3D Engine repair",
+                                      settings={"ops": ops, "plan": plan if want == "auto" else None, "options": opts, "repair": rep,
+                                                "before": {k: before.get(k) for k in ("boundary_edges", "non_manifold_edges", "components",
+                                                                                     "self_intersections", "walls", "dimensions_m")}},
+                                      parent_id=v["id"],
+                                      summary=f"Repaired {v['kind']} v{v['number']}: {steps}. Surface moved p95 "
+                                              f"{(rep.get('deviation_mm') or {}).get('p95')} mm.")])
+
+
 # ------------------------------------------------------------------ inspection
 class BlenderInspect(Provider):
     """Measures the input mesh (backend/blender/inspect_mesh.py); the result is a validation of that version, not a new version."""
@@ -298,7 +359,8 @@ class BlenderInspect(Provider):
 
 
 REGISTRY: dict[str, list[Provider]] = {k: [] for k in STAGES}
-for _p in (LocalReference(), LocalHDMesh(), TripoMesh("hd_mesh", "v3.1-20260211"), TripoMesh("prod_mesh", "P2-20260801"), BlenderInspect()):
+for _p in (LocalReference(), LocalHDMesh(), TripoMesh("hd_mesh", "v3.1-20260211"), TripoMesh("prod_mesh", "P2-20260801"), BlenderInspect(),
+           LocalRepair(), LibraryImport()):
     REGISTRY[_p.stage].append(_p)
 for _k, _lst in REGISTRY.items():
     if not _lst:

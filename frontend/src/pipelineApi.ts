@@ -17,8 +17,11 @@ export type PFile = { role: string; name: string; path: string; sha256: string; 
 export type PVersion = {
   id: string; project_id: string; stage: string; kind: string; number: number; parent_id: string | null; inputs: string[]; files: PFile[];
   provider: string; model: string; settings: Record<string, any>; status: string; approved: boolean; stale: string; run_id: string | null;
-  summary: string; created: number; validation?: { passed: boolean; checks: PCheck[]; created: number } | null;
+  summary: string; created: number; current?: boolean; group?: string;
+  validation?: { passed: boolean; checks: PCheck[]; created: number; report?: Record<string, any> } | null;
 };
+export type PRepairPlan = { version: { id: string; kind: string; number: number } | null; plan: { op: string; reason: string }[];
+  unrepairable: string[]; note: string };
 export type PHist = { state: string; ts: number; note: string };
 export type PRun = {
   id: string; stage: string; state: string; label: string; attempt: number; provider: string; settings: Record<string, any>; inputs: string[];
@@ -58,6 +61,7 @@ export const pipeline = {
   approve: (vid: string, note = "") => post<unknown>(`/api/pipeline/versions/${vid}/approve`, { note }),
   reject: (vid: string, note = "") => post<unknown>(`/api/pipeline/versions/${vid}/reject`, { note }),
   subjects: (asset_id: string) => post<PSubjects>("/api/pipeline/subjects", { asset_id }),
+  repairPlan: (pid: string) => j<PRepairPlan>(`/api/pipeline/projects/${pid}/repair-plan`),
   tripo: () => j<PTripo>("/api/pipeline/tripo"),
   setTripo: (b: { enabled?: boolean; key?: string; remove_key?: boolean }) => post<PTripo>("/api/pipeline/tripo", b),
   file: (vid: string, role: string) => `/api/pipeline/versions/${vid}/file/${role}`,

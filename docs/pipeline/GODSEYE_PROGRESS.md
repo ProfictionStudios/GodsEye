@@ -1,5 +1,26 @@
 # Progress: 3D Asset Pipeline
 
+## Batch 4: inspection report, repair, rollback, restore, gate (22 Nov 2026)
+
+**Done**
+- **Inspection:**
+  - self-intersections (BVH overlap, 0.5 s on 700k triangles);
+  - a hollow-skin test with a cavity-enclosure measure, so thin-bladed objects such as a fan no longer count as skins;
+  - the full report in the UI.
+- **Repair stage:**
+  - 8 deterministic operations;
+  - the plan is derived from the inspection, and the user can untick operations;
+  - a new version each time, measured against its input;
+  - a worse result is never made current (rollback); the input file is never changed.
+- **Restore:** "Make current" for an approved older version.
+- **Library import:** existing library meshes can be inspected and repaired.
+- **Rebuild route fix (`process.py`):** hollow skins are thickened and then rebuilt with QuadriFlow, replacing the Batch 1 direct reduction, which measured 11.6% crossing faces. The skin's game mesh is checked for crossings.
+- **Library:** pipeline-made meshes are hidden from the 3D library.
+
+**Verified:** see [GODSEYE_TEST_RESULTS.md](GODSEYE_TEST_RESULTS.md), Batch 4.
+
+**Next:** Batch 5, segmentation (simple, balanced, detailed) with complete parts and Quick Cap per part.
+
 ## Batch 3: pipeline UI, subject picker, multi-view, variants, optional Tripo (22 Nov 2026)
 
 **Done**

@@ -47,13 +47,13 @@ Then:
 
 Batches 2 and 3 are done (architecture §3.7 and §3.8). The UI is `frontend/src/components/AssetPipeline.tsx`; the tests are in `backend/tests/test_pipeline.py`.
 
-Start **Batch 4** (inspection, repair, gate):
-1. A per-version inspection report in the UI (all measures from `inspect_mesh.py`, plus self-intersections).
-2. Repair operations as new versions, each measured before and after, with rollback if worse:
-   - merge seam duplicates, remove fragments, fix normals, fill small holes;
-   - a solid-from-skin repair for hollow skins.
-3. Quick Cap for open parts.
-4. A gate before retopo and UV.
-5. Hide or link library models made by pipeline HD runs (pending issue 14).
+Batch 4 is done (architecture §3.9): repair stage, rollback, restore, self-intersections, cavity test, library import, and the thickened-skin rebuild route.
+
+Start **Batch 5** (segmentation):
+1. A segment stage with simple, balanced and detailed modes. Parts must be real separate geometry, building on the existing split by material and connectivity in `process.py` and `components.py`.
+2. Check whether each part is a closed volume (measured, never claimed).
+3. Quick Cap per part (`repair_mesh.py quick_cap`).
+4. Part operations in the UI: select, hide, isolate, rename, merge, split, delete, restore, export a part.
+5. Record in the research whether any local semantic segmentation model is installed (no download without the user's yes).
 
 Push to GitHub after every task (`git push origin main`): the user asked for this on 22 Nov 2026.

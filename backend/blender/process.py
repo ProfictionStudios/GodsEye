@@ -557,8 +557,17 @@ def shell_walls(o, size, samples=2000):
     idx = list(range(len(me.polygons)))
     pick = idx if len(idx) <= samples else rnd.sample(idx, samples)
     eps, lim = size * 1e-4, size * 0.01
+    dirs = []
+    for k in range(26):                                   # evenly spread directions (Fibonacci sphere)
+        z = 1 - 2 * (k + 0.5) / 26
+        r = math.sqrt(max(0.0, 1 - z * z))
+        a = k * math.pi * (3 - math.sqrt(5))
+        dirs.append(Vector((r * math.cos(a), r * math.sin(a), z)))
+
+    def enclosed(pt) -> float:
+        return sum(1 for dv in dirs if tree.ray_cast(pt, dv, size * 3)[0] is not None) / len(dirs)
     hits = thin = 0
-    walls = []
+    walls, encl = [], []
     for i in pick:
         p = me.polygons[i]
         c = mw @ p.center
@@ -570,11 +579,19 @@ def shell_walls(o, size, samples=2000):
         walls.append(d)
         if d < lim:
             thin += 1
+            if len(encl) < 400:
+                # 22 Nov 2026: thin walls alone also describe a fan (blades, grille: 55 % thin in its generated mesh). A hollow skin has a
+                # closed cavity on one side of the wall (median 0.96 of directions meet the mesh there); a blade has open air (0.65-0.69).
+                off = max(eps * 10, size * 0.002)
+                encl.append(max(enclosed(c + nv * off), enclosed(loc - nv * off)))
     walls.sort()
+    encl.sort()
     share = thin / hits if hits else 0.0
+    enc = encl[len(encl) // 2] if encl else 0.0
     q = (lambda t: round(walls[int(t * (len(walls) - 1))] * 1000, 2)) if walls else (lambda t: None)
     return {"sampled": len(pick), "inward_hits": hits, "thin_share": round(share, 3), "wall_mm_p10_p50_p90": [q(0.1), q(0.5), q(0.9)],
-            "thin_limit_mm": round(lim * 1000, 2), "thin_shell": bool(hits >= 50 and share >= 0.5)}
+            "thin_limit_mm": round(lim * 1000, 2), "enclosure_median": round(enc, 3),
+            "thin_shell": bool(hits >= 50 and share >= 0.5 and enc >= 0.9)}
 
 
 def close_game_mesh(o, min_share=0.01):
@@ -2775,19 +2792,29 @@ def run_retopo(src, out_dir, target_faces, tex_size, smooth_iters, smooth_kpb, b
     walls = shell_walls(hp, size)
     report["walls"] = walls
     thin_shell = walls["thin_shell"]
+    fit_target = hp
     if thin_shell:
-        # a hollow skin: no voxel copy, no QuadriFlow, no shrinkwrap (each of them needs a wall thicker than its own resolution).
-        # The generated surface itself is reduced to the budget (collapse decimation keeps it on the surface, both walls).
-        n0 = len(lp.data.polygons)
-        if n0 > target_faces * 2:
-            d = lp.modifiers.new("budget", "DECIMATE"); d.ratio = max(0.0005, target_faces * 2 / n0)
-            _apply_mod(lp, d)
-        quad_ok, attempts = False, []
+        # a hollow skin (walls thinner than the voxel copy's resolution around a cavity). 22 Nov 2026, Batch 4: reducing it directly (the
+        # Batch 1 route) left its two 0.8 mm walls crossing each other (11.6 % of faces). It is now thickened outward along its normals
+        # by 1.5 voxels into a closed thick-walled shell (the pipeline's thicken_skin repair, measured: no pits, 0.02 % crossings, surface
+        # 8.3 mm out on a 1.2 m rock) and then takes the normal voxel / QuadriFlow route, fitted to the thickened shell.
+        vox_ = size / 220.0
+        t_ = 1.5 * vox_
+        bm_t = bmesh.new(); bm_t.from_mesh(lp.data)
+        bmesh.ops.remove_doubles(bm_t, verts=bm_t.verts, dist=max(size * 1e-7, 1e-8))
+        bm_t.normal_update()
+        for v_ in bm_t.verts:
+            v_.co += v_.normal * t_
+        bm_t.to_mesh(lp.data); bm_t.free(); lp.data.update()
+        fit_target = lp.copy(); fit_target.data = lp.data.copy(); fit_target.name = "thickened_skin"
+        bpy.context.collection.objects.link(fit_target)
+        fit_target.hide_render = True
         warnings.append(f"the generated mesh is a hollow skin (walls {walls['wall_mm_p10_p50_p90'][1]} mm thick, {walls['thin_share']:.0%} of "
-                        "sampled walls under 1% of the model's size): it was reduced directly as triangles, because a voxel or quad rebuild "
-                        "punches holes through walls this thin. Generating from a picture of one object (one view) usually gives a solid model")
-        actions.append(f"reduced the generated surface directly to {len(lp.data.polygons):,} triangles (hollow skin: no voxel or quad rebuild)")
-    else:
+                        f"sampled walls under 1% of the model's size around a closed cavity): it was thickened outward by {t_ * 1000:.1f} mm into a "
+                        "closed shell before the rebuild, so the outer surface is that much larger. Generating from a picture of one object "
+                        "(one view) usually gives a solid model")
+        actions.append(f"thickened the hollow skin by {t_ * 1000:.1f} mm into a closed shell, then rebuilt it as usual")
+    if True:
         if t0_ > 250_000:
             d = lp.modifiers.new("reduce", "DECIMATE"); d.ratio = 250_000 / t0_
             _apply_mod(lp, d)
@@ -2856,7 +2883,7 @@ def run_retopo(src, out_dir, target_faces, tex_size, smooth_iters, smooth_kpb, b
         _select_only([lp], lp)
         bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
         # snap the new surface onto the (smoothed) original so the silhouette matches
-        sw = lp.modifiers.new("fit", "SHRINKWRAP"); sw.target = hp; sw.wrap_method = "NEAREST_SURFACEPOINT"
+        sw = lp.modifiers.new("fit", "SHRINKWRAP"); sw.target = fit_target; sw.wrap_method = "NEAREST_SURFACEPOINT"
         _apply_mod(lp, sw)
     for poly in lp.data.polygons:
         poly.use_smooth = True
@@ -2867,10 +2894,7 @@ def run_retopo(src, out_dir, target_faces, tex_size, smooth_iters, smooth_kpb, b
             actions.append(f"closed the game mesh: removed {rep_close['fragments_removed']} loose fragment(s), filled holes along "
                            f"{rep_close['open_edges_before']} open edges ({rep_close['open_edges_after']} left)")
         iso = part_isolation([lp])["parts"][0]
-        if (iso["open_edges"] or iso["non_manifold_edges"]) and thin_shell:
-            warnings.append(f"the game mesh of the hollow skin keeps {iso['open_edges']} open and {iso['non_manifold_edges']} non-manifold "
-                            "edges: a voxel rebuild would punch holes through its walls")
-        elif iso["open_edges"] or iso["non_manifold_edges"]:
+        if iso["open_edges"] or iso["non_manifold_edges"]:
             # still open: QuadriFlow / decimation left a surface hole filling cannot close (measured: 301 open + 43 non-manifold edges
             # on a torso after closing). A voxel remesh is closed and manifold by construction; voxel size from the face budget,
             # capped so thin parts (sleeves) keep their thickness; then fitted back onto the generated surface.
@@ -2880,7 +2904,7 @@ def run_retopo(src, out_dir, target_faces, tex_size, smooth_iters, smooth_kpb, b
             lp.data.remesh_voxel_adaptivity = 0.0
             _select_only([lp], lp)
             bpy.ops.object.voxel_remesh()
-            sw2 = lp.modifiers.new("fit2", "SHRINKWRAP"); sw2.target = hp; sw2.wrap_method = "NEAREST_SURFACEPOINT"
+            sw2 = lp.modifiers.new("fit2", "SHRINKWRAP"); sw2.target = fit_target; sw2.wrap_method = "NEAREST_SURFACEPOINT"
             _apply_mod(lp, sw2)
             ref_dims = [round(float(x), 4) for x in dims]
             keep0 = lp.data.copy()
@@ -2920,6 +2944,8 @@ def run_retopo(src, out_dir, target_faces, tex_size, smooth_iters, smooth_kpb, b
                            f"had {iso['open_edges']} open and {iso['non_manifold_edges']} non-manifold edges that could not be closed")
     except Exception as e:  # noqa
         warnings.append(f"closing the game mesh failed: {e}")
+    if fit_target is not hp:   # the thickened skin only guided the fit; it is never baked from or exported
+        bpy.data.objects.remove(fit_target, do_unlink=True)
     report["topology"] = topology_stats(lp)
     report["topology"]["quad_remesh"] = quad_ok
     report["topology"]["quad_attempts"] = attempts

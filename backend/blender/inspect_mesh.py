@@ -17,6 +17,7 @@ from mathutils.bvhtree import BVHTree
 
 args = sys.argv[sys.argv.index("--") + 1:]
 src, out = args[0], args[1]
+ENCLOSED = 0.9          # median share of directions that meet the mesh next to a thin wall, above which it encloses a cavity
 res = {"ok": False, "file": src}
 
 
@@ -130,13 +131,42 @@ try:
                 "signed_volume_m3": round(sum(c["volume"] for c in cl), 6), "area_m2": round(sum(c["area"] for c in cl), 5),
                 "dimensions_m": [round(hi[i] - lo[i], 5) for i in range(3)], "size_m": round(size, 5)})
 
+    # self-intersections: triangle pairs that cross each other without sharing a vertex (BVH overlap of the mesh with itself).
+    # Measured 22 Nov 2026: a crumpled game mesh 2,626 pairs on 23,988 triangles; good meshes 3 (raw generator, 699,514) and 30
+    # (game mesh, 55,484). 0.5 s on 700k triangles.
+    tb = bm.copy()
+    bmesh.ops.triangulate(tb, faces=tb.faces[:])
+    tb.faces.ensure_lookup_table()
+    tt = BVHTree.FromBMesh(tb)
+    fv = [frozenset(v.index for v in f.verts) for f in tb.faces]
+    hit = set()
+    npairs = 0
+    for i, k in tt.overlap(tt):
+        if i < k and not (fv[i] & fv[k]):
+            npairs += 1
+            hit.add(i)
+            hit.add(k)
+    res["self_intersections"] = {"pairs": npairs, "faces": len(hit), "share": round(len(hit) / max(1, len(tb.faces)), 5)}
+    tb.free()
+
     # wall thickness (as process.py shell_walls): inward rays from sampled faces
     tree = BVHTree.FromBMesh(bm)
     rnd = random.Random(1)
     faces = list(bm.faces)
     pick = faces if len(faces) <= 1500 else rnd.sample(faces, 1500)
     eps, lim = size * 1e-4, size * 0.01
-    walls, thin = [], 0
+    from mathutils import Vector
+    dirs = []
+    for k in range(26):                                   # evenly spread directions (Fibonacci sphere)
+        z = 1 - 2 * (k + 0.5) / 26
+        r = math.sqrt(max(0.0, 1 - z * z))
+        a = k * math.pi * (3 - math.sqrt(5))
+        dirs.append(Vector((r * math.cos(a), r * math.sin(a), z)))
+
+    def enclosed(p) -> float:
+        """Share of directions from p that meet the mesh: about 1 inside a closed cavity, low in open air."""
+        return sum(1 for dv in dirs if tree.ray_cast(p, dv, size * 3)[0] is not None) / len(dirs)
+    walls, thin, encl = [], 0, []
     for f in pick:
         c, nv = f.calc_center_median(), f.normal
         if nv.length < 0.5:
@@ -145,12 +175,21 @@ try:
         if loc is None:
             continue
         walls.append(d)
-        thin += d < lim
+        if d < lim and len(encl) < 400:
+            # a hollow skin has a closed cavity on one side of its thin wall; a thin sheet such as a fan blade has open air on both
+            # sides. Measured 22 Nov 2026: a fan's game mesh had 73 % thin walls, so thinness alone cannot tell them apart.
+            off = max(eps * 10, size * 0.002)
+            encl.append(max(enclosed(c + nv * off), enclosed(loc - nv * off)))
+        if d < lim:
+            thin += 1
     walls.sort()
     q = (lambda t: round(walls[int(t * (len(walls) - 1))] * 1000, 2)) if walls else (lambda t: None)
     share = thin / len(walls) if walls else 0.0
+    encl.sort()
+    enc_med = encl[len(encl) // 2] if encl else 0.0
     res["walls"] = {"sampled": len(pick), "inward_hits": len(walls), "thin_share": round(share, 3), "thin_limit_mm": round(lim * 1000, 2),
-                    "wall_mm_p10_p50_p90": [q(0.1), q(0.5), q(0.9)], "hollow_skin": bool(len(walls) >= 50 and share >= 0.5)}
+                    "wall_mm_p10_p50_p90": [q(0.1), q(0.5), q(0.9)], "enclosure_median": round(enc_med, 3),
+                    "hollow_skin": bool(len(walls) >= 50 and share >= 0.5 and enc_med >= ENCLOSED)}
     bm.free()
     res["ok"] = True
 except Exception as e:  # noqa

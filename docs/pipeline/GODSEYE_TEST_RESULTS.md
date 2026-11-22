@@ -1,5 +1,42 @@
 # Test results
 
+## Batch 4 (22 Nov 2026)
+
+| Test | Where | Result |
+|---|---|---|
+| Backend suite | `backend/tests` | **229 passed**: 224 before, plus 5 new pipeline tests (27 pipeline tests in all) |
+| Repair plan from measurements: nothing proposed for a clean mesh; holes → merge plus fill (print: Quick Cap); fragments; skin → thicken; crumpled → reported, not repaired | test | Pass |
+| Real Blender: a cube with one square missing → Inspect → Repair (merge, fill): 4 → 0 open edges, improvement passed; approved and current; the input intact | test | Pass |
+| A worse "repair" (more holes) → RETRY_REQUIRED "the input stays the current mesh", the failed version kept, cannot be approved; Restore: approving an older version makes it current again | test | Pass |
+| Hollow skin (nested cubes, 0.5 mm) → thickened: not a skin, 0 open, 0 non-manifold, improvement and surface checks pass | test (real Blender) | Pass |
+| Two interpenetrating cubes → self-intersections over 0; a single cube → 0 | test (real Blender) | Pass |
+
+### Measurements that set the limits
+- **Self-intersections (share of faces):**
+  - crumpled meshes: Batch 1 game mesh 11.57%, older crumpled rebuild 11.54%;
+  - good meshes: chest 0%, pillar 0.04%, Funko 0.99%, assembled desk fan 1.85%.
+- **Hollow-skin cavity enclosure (median):** rock skin 0.962 against fan 0.692 (raw) and 0.654 (game). The other solid models score 0.0–0.85 and have under 11% thin walls.
+
+### Live Test C (the brief) on the real backend
+| Step | Generator source of `rock_formation` | Batch 1 game mesh of `rock_formation` |
+|---|---|---|
+| Defects detected at import | Hollow skin (gate failed) | Hollow skin **and** 11.6% crossing faces (2 gates failed) |
+| Original kept | Yes (hash intact) | Yes |
+| Repair chosen from measurements | merge seams → thicken skin | Same; the crossings were noted as removed by the thickening |
+| Repair measured (18 checks) | All passed: 0 open edges, 0 non-manifold, crossings 0.02%, size +16 mm, surface p95 8.3 mm (limit 16 mm) | All passed: crossings 11.6% → **0.11%**, surface p95 17 mm (limit 33 mm) |
+| Time | 15 s | 9 s |
+| Texture stage before approval | Blocked | Blocked |
+| UI | Repair plan, measurements, Approve → repaired mesh v1 current; Retopo blocked only by its Batch 6 provider | — |
+
+### Live rebuild of `rock_formation` with the user's settings (Medium, Strong) through the new skin route
+- Skin detected (walls 0.79 mm, enclosure 0.962), thickened 6.7 mm, **QuadriFlow succeeded: 5,804 quads**.
+- Game mesh: 0 open edges, 0 non-manifold, 2 closed pieces, **0 crossing pairs** (Batch 1 route: 1,434).
+- Textured preview checked visually.
+
+### Not verified in Batch 4
+- Repairs were not timed on meshes over 700k triangles.
+- `fix_non_manifold` and `remove_degenerate` were tested only in the plan logic, not on a real mesh.
+
 ## Batch 3 (22 Nov 2026)
 
 | Test | Where | Result |

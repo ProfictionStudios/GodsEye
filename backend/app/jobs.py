@@ -1160,7 +1160,7 @@ async def _build_model3d(j: dict, off: int = 0, base: float = 0.0):
             "final_check": {"ok": True, "problems": [], "time": time.time()}, "carve": carve_rep,
             "comfy_seconds": res["seconds"], "reference": ref["id"], "geometry": geo, "views": views_info, "mode": "multi-view" if multi else "single-view",
             "similarity": similarity, "reference_problems": problems, "reference_materials": ref_mats, "generate_only": raw_only,
-            "subject_isolation": p.get("_isolation")}
+            "subject_isolation": p.get("_isolation"), "pipeline_run": p.get("pipeline_run")}
     if p.get("design"):
         meta["design"] = p["design"]
     if retopo:
@@ -1524,9 +1524,20 @@ async def retopo_into(out: Path, faces: int, tex: int, smooth: int, normal: bool
     # the game mesh came out crumpled (dark creases, slits) while every edge count said closed. Check it against the generated surface
     # before it replaces anything.
     hi = out / "highpoly.glb" if (out / "highpoly.glb").is_file() else out / "model.glb"
-    if (rep.get("walls") or {}).get("thin_shell"):
-        rep["fold_check"] = {"skipped": "the generated mesh is a hollow skin: its two walls face apart, so folds cannot be judged against it "
-                                        "(the rebuild reduced it directly, without the voxel step that crumples such meshes)"}
+    if (rep.get("walls") or {}).get("thin_shell") and (tmp / "model.glb").is_file():
+        # a hollow skin faces every way, so folds cannot be judged against it; the rebuild thickened it first (Batch 4), and the game mesh
+        # is checked for faces crossing each other instead (the measure that caught the Batch 1 route: 11.6 % of faces crossing)
+        from .pipeline import validators as pv
+        try:
+            insp = await asyncio.to_thread(pv.inspect_file, tmp / "model.glb")
+            sx = (insp.get("self_intersections") or {}).get("share") or 0
+            rep["fold_check"] = {"skipped": "hollow skin: judged by crossing faces instead", "self_intersections": insp.get("self_intersections")}
+            if sx > pv.SELF_X_LIMIT:
+                shutil.rmtree(tmp, ignore_errors=True)
+                return {"error": f"the game mesh of the hollow skin came out with {sx:.1%} of its faces crossing each other (limit "
+                                 f"{pv.SELF_X_LIMIT:.0%})", "fold_check": rep["fold_check"]}
+        except Exception as e:  # noqa
+            rep.setdefault("warnings", []).append(f"crossing-face check could not run: {type(e).__name__}: {e}"[:200])
     elif (tmp / "model.glb").is_file() and hi.is_file():
         try:
             fc = await fold_check(tmp / "model.glb", hi)

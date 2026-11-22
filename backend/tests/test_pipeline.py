@@ -18,6 +18,7 @@ from app.services import find_blender
 
 
 # ------------------------------------------------------------------ helpers
+blender = pytest.mark.skipif(not find_blender(), reason="3D Engine (Blender) not installed")
 @pytest.fixture(autouse=True)
 def quiet(monkeypatch):
     runner.AUTO_SUMMARY = False                                        # no Demon call after a run
@@ -478,8 +479,103 @@ def test_tripo_smart_mesh_runs_as_a_job_and_keeps_the_task_for_retry(tmp_path, t
     assert not any(c[1] in ("/v3/files", "/v3/generation/image-to-model") for c in calls[before:] if len(c) == 3)
 
 
+# ------------------------------------------------------------------ Batch 4: repair plan, repair, rollback, restore
+def test_repair_plan_follows_the_measurements():
+    base = {"faces": 1000, "components": 1, "largest_components": [{"faces": 1000}], "boundary_edges": 0, "non_manifold_edges": 0,
+            "degenerate_faces": 0, "inconsistent_winding_edges": 0, "walls": {"hollow_skin": False}, "self_intersections": {"share": 0.0}}
+    assert validators.repair_plan(base) == []                                   # nothing to repair: nothing proposed
+    holed = {**base, "boundary_edges": 12}
+    assert [p["op"] for p in validators.repair_plan(holed)] == ["merge_seams", "fill_holes"]
+    assert [p["op"] for p in validators.repair_plan(holed, "print")] == ["merge_seams", "quick_cap"]   # a print needs every hole capped
+    frag = {**base, "components": 3, "largest_components": [{"faces": 990}, {"faces": 6}, {"faces": 4}]}
+    assert "remove_fragments" in [p["op"] for p in validators.repair_plan(frag)]
+    skin = {**base, "walls": {"hollow_skin": True, "thin_share": 1.0, "enclosure_median": 0.96}}
+    assert "thicken_skin" in [p["op"] for p in validators.repair_plan(skin)]
+    crumpled = {**base, "self_intersections": {"share": 0.115}}
+    assert validators.repair_plan(crumpled) == [] and "regenerate" in validators.unrepairable(crumpled)[0]
+
+
+def _mesh_version(pid, tmp_path, name, verts, tris, kind="hd_mesh", stage="hd_mesh"):
+    v = store.add_version(pid, stage, kind, [{"src": str(write_glb(tmp_path / name, verts, tris)), "role": "mesh"}])
+    return v
+
+
+@blender
+def test_repair_fills_a_hole_is_measured_and_can_be_approved(tmp_path):
+    p = store.create_project("Holed crate")
+    v, t = cube()
+    hd = _mesh_version(p["id"], tmp_path, "holed.glb", v, t[:-2])                 # one square missing: 4 open edges
+    r = asyncio.run(runner.start(p["id"], "inspect"))
+    assert r["state"] == S.PASSED
+    plan = validators.repair_plan(validators.last_report(hd["id"]))
+    assert [x["op"] for x in plan] == ["merge_seams", "fill_holes"]
+    rr = asyncio.run(runner.start(p["id"], "repair"))
+    assert rr["state"] == S.WAITING, rr
+    rep = store.version(rr["outputs"][0])
+    checks = {c["name"]: c for c in store.validations(rep["id"])[-1]["checks"]}
+    assert checks["open edges not more than before"]["value"] == "4 -> 0" and checks["measured improvement"]["passed"]
+    assert rep["parent_id"] == hd["id"] and rep["settings"]["ops"] == ["merge_seams", "fill_holes"]
+    runner.approve(rep["id"])
+    assert store.current(p["id"], "geometry")["id"] == rep["id"]
+    assert store.intact(store.version(hd["id"]))                                 # the input is kept as it was
+
+
+@blender
+def test_a_worse_repair_is_rolled_back_and_an_older_mesh_can_be_restored(tmp_path, monkeypatch):
+    p = store.create_project("Rollback")
+    v, t = cube()
+    hd = _mesh_version(p["id"], tmp_path, "holed.glb", v, t[:-2])
+    store.add_validation(p["id"], version_id=hd["id"], run_id=None, kind="deterministic", checks=[validators.chk("m", 1, "1", True)],
+                         summary=json.dumps(validators.inspect_file(store.file_path(hd, "mesh"))))
+    store.approve(hd["id"])
+    worse = write_glb(tmp_path / "worse.glb", v, t[:-8])                         # a "repair" that opens more holes
+
+    def fake_repair(src, out, ops, options=None, timeout=1800):
+        Path(out).write_bytes(worse.read_bytes())
+        return {"ok": True, "ops": ops, "steps": [{"op": "fill_holes"}], "size_m": 1.73, "deviation_mm": {"p95": 0.0}}
+    monkeypatch.setattr(validators, "repair_file", fake_repair)
+    rr = asyncio.run(runner.start(p["id"], "repair"))
+    assert rr["state"] == S.RETRY and "input stays the current mesh" in rr["history"][-1]["note"]
+    assert store.current(p["id"], "geometry")["id"] == hd["id"]                  # nothing replaced
+    bad = store.version(rr["outputs"][0])
+    assert bad["status"] == "failed_validation" and store.intact(bad)
+    with pytest.raises(ValueError):
+        runner.approve(bad["id"])
+    # restore: approving an older, still valid version makes it current again
+    h2 = _mesh_version(p["id"], tmp_path, "second.glb", *cube())
+    store.add_validation(p["id"], version_id=h2["id"], run_id=None, kind="deterministic", checks=[validators.chk("m", 1, "1", True)])
+    store.approve(h2["id"])
+    assert store.current(p["id"], "geometry")["id"] == h2["id"]
+    runner.approve(hd["id"], "restore")
+    assert store.current(p["id"], "geometry")["id"] == hd["id"]
+
+
+@blender
+def test_hollow_skin_is_thickened_into_a_closed_shell(tmp_path):
+    v, t = cube(n=8)
+    cube(0.0005, 0.9995, inward=True, verts=v, tris=t, n=8)
+    src = write_glb(tmp_path / "skin.glb", v, t)
+    before = validators.inspect_file(src)
+    assert before["walls"]["hollow_skin"]
+    rep = validators.repair_file(src, tmp_path / "thick.glb", ["merge_seams", "thicken_skin"], {"skin_voxels": 2.0})
+    after = validators.inspect_file(tmp_path / "thick.glb")
+    assert not after["walls"]["hollow_skin"] and after["boundary_edges"] == 0 and after["non_manifold_edges"] == 0
+    checks = {c["name"]: c for c in validators.repair_checks(before, after, rep)}
+    assert checks["measured improvement"]["passed"] and "hollow skin -> closed thick shell" in checks["measured improvement"]["value"]
+    assert checks["surface moved (p95, m)"]["passed"]
+
+
+@blender
+def test_inspection_counts_faces_that_cross_each_other(tmp_path):
+    v, t = cube()
+    cube(0.37, 1.37, verts=v, tris=t)          # a second cube pushed into the first (off its vertex grid, so no vertex is shared)
+    rep = validators.inspect_file(write_glb(tmp_path / "x.glb", v, t))
+    assert rep["self_intersections"]["pairs"] > 0 and rep["components"] == 2
+    solo = validators.inspect_file(write_glb(tmp_path / "c.glb", *cube()))
+    assert solo["self_intersections"]["pairs"] == 0
+
+
 # ------------------------------------------------------------------ Blender inspection (real 3D Engine)
-blender = pytest.mark.skipif(not find_blender(), reason="3D Engine (Blender) not installed")
 
 
 @blender

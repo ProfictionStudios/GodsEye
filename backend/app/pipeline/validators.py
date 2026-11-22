@@ -21,6 +21,7 @@ MIN_SIDE = 256          # Tripo API: images recommended at least 256 x 256
 GOOD_SIDE = 512         # Tripo product docs: recommended minimum 512 x 512
 FORMATS = {"PNG", "JPEG", "WEBP"}
 HOLLOW_LIMIT = 0.5      # share of sampled walls thinner than 1 % of the model size (docs/pipeline/GODSEYE_HOLE_DIAGNOSIS.md)
+SELF_X_LIMIT = 0.05     # share of faces in self-intersecting pairs: crumpled meshes 11.5 %; good ones 0 % to 1.85 % (an assembled fan)
 
 
 def chk(name: str, value, limit, passed: bool, gate: bool = True, note: str = "") -> dict:
@@ -113,6 +114,114 @@ async def inspect(path: str | Path) -> dict:
     return await asyncio.to_thread(inspect_file, path)
 
 
+def repair_file(src: str | Path, out: str | Path, ops: list[str], options: dict | None = None, timeout: int = 1800) -> dict:
+    """Run backend/blender/repair_mesh.py: the input file is only read; the repaired mesh is written to out."""
+    from ..services import find_blender
+    b = find_blender()
+    if not b:
+        raise RuntimeError("3D Engine (Blender) is not installed")
+    with tempfile.TemporaryDirectory(prefix="ge_repair_") as d:
+        cfg, rp = Path(d) / "ops.json", Path(d) / "r.json"
+        cfg.write_text(json.dumps({"ops": ops, **(options or {})}), encoding="utf-8")
+        subprocess.run([b["exe"], "-b", "--factory-startup", "--python", str(C.BLENDER_SCRIPT.parent / "repair_mesh.py"), "--", str(src), str(out),
+                        str(cfg), str(rp)], capture_output=True, timeout=timeout, creationflags=0x08000000)
+        r = json.loads(rp.read_text(encoding="utf-8")) if rp.is_file() else {"ok": False, "error": "the repair wrote no report"}
+    if not r.get("ok"):
+        raise RuntimeError(r.get("error") or "repair failed")
+    return r
+
+
+def last_report(version_id: str) -> dict | None:
+    """The newest inspection report recorded for a mesh version (validation summary JSON)."""
+    for v in reversed(store.validations(version_id)):
+        if v["kind"] == "deterministic" and (v.get("summary") or "").startswith("{"):
+            try:
+                return json.loads(v["summary"])
+            except ValueError:
+                continue
+    return None
+
+
+FRAGMENT_SHARE = 0.01   # a connected piece under this share of the faces is a fragment
+SMALL_HOLE = 64         # holes up to this many edges are filled by fill_holes; larger openings need quick_cap or a decision
+
+
+def repair_plan(rep: dict, target: str = "general") -> list[dict]:
+    """The repair operations an inspection report calls for, each with the measurement that asks for it. Decided from numbers,
+    never by a language model. Empty = nothing a deterministic repair can improve."""
+    plan = []
+    comps = rep.get("largest_components") or []
+    total = sum(c["faces"] for c in comps) or rep.get("faces") or 1
+    lim = max(8, FRAGMENT_SHARE * total)
+    small = [c for c in comps if c["faces"] < lim]
+    unlisted = max(0, (rep.get("components") or 0) - len(comps))          # pieces after the 12 largest are smaller than the 12th
+    n_small = len(small) + (unlisted if comps and comps[-1]["faces"] < lim else 0)
+    w = rep.get("walls") or {}
+    if rep.get("degenerate_faces"):
+        plan.append({"op": "remove_degenerate", "reason": f"{rep['degenerate_faces']} zero-area faces"})
+    if rep.get("non_manifold_edges"):
+        plan.append({"op": "fix_non_manifold", "reason": f"{rep['non_manifold_edges']} edges shared by 3 or more faces"})
+    if (rep.get("components") or 0) > 1 and n_small:
+        plan.append({"op": "remove_fragments", "reason": f"{n_small} piece(s) under {FRAGMENT_SHARE:.0%} of the faces"})
+    if rep.get("boundary_edges") or rep.get("non_manifold_edges"):
+        op = "quick_cap" if target == "print" else "fill_holes"
+        plan.append({"op": op, "reason": f"{rep.get('boundary_edges', 0)} open edges" + (" (a 3D print needs a closed solid: every hole "
+                     "is capped)" if op == "quick_cap" else f" (holes up to {SMALL_HOLE} edges are filled; larger openings are reported)")})
+    if rep.get("inconsistent_winding_edges"):
+        plan.append({"op": "fix_normals", "reason": f"{rep['inconsistent_winding_edges']} edges between faces facing opposite ways"})
+    if w.get("hollow_skin"):
+        plan.append({"op": "thicken_skin", "reason": f"hollow skin: {w.get('thin_share', 0):.0%} of walls under 1% of the size around a "
+                                                     f"closed cavity (enclosure {w.get('enclosure_median')})"})
+    if plan:
+        plan.insert(0, {"op": "merge_seams", "reason": "join the vertices the generator split along UV seams, so holes and edges are real"})
+    return plan
+
+
+def unrepairable(rep: dict) -> list[str]:
+    """Defects no deterministic repair fixes: say so instead of pretending."""
+    out = []
+    sx = (rep.get("self_intersections") or {}).get("share") or 0
+    if sx > SELF_X_LIMIT:
+        if (rep.get("walls") or {}).get("hollow_skin"):
+            out.append(f"{sx:.1%} of faces cross each other: thickening the skin rebuilds the whole surface, which removed such crossings "
+                       "on the rock (11.6% -> 0.1%); the result is measured again")
+        else:
+            out.append(f"{sx:.1%} of faces cross each other (a crumpled surface): regenerate the mesh, or rebuild it from the generator's source")
+    return out
+
+
+def repair_checks(before: dict, after: dict, repair: dict) -> list[dict]:
+    """A repair is kept only if it made the measured problems no worse and did not move the surface more than it had to. A repair that
+    fails these is never made current: the input stays the current mesh (the rollback)."""
+    skin = "thicken_skin" in (repair.get("ops") or [])
+    size = repair.get("size_m") or after.get("size_m") or 1
+    grow = max((s.get("thickened_mm") or 0) for s in repair.get("steps") or [{}]) / 1000 if skin else 0
+    sx_b = (before.get("self_intersections") or {}).get("share") or 0
+    sx_a = (after.get("self_intersections") or {}).get("share") or 0
+    db_, da = before.get("dimensions_m") or [0, 0, 0], after.get("dimensions_m") or [0, 0, 0]
+    dim = max(abs(a - b) for a, b in zip(da, db_)) if db_ and da else 0
+    dev = ((repair.get("deviation_mm") or {}).get("p95") or 0) / 1000
+    dev_lim = grow * 1.2 + 0.005 * size if skin else 0.01 * size
+    fixed = []
+    for k, label in (("boundary_edges", "open edges"), ("non_manifold_edges", "non-manifold edges"), ("degenerate_faces", "degenerate faces"),
+                     ("inconsistent_winding_edges", "inconsistent winding"), ("components", "pieces")):
+        if (after.get(k) or 0) < (before.get(k) or 0):
+            fixed.append(f"{label} {before.get(k)} -> {after.get(k)}")
+    if skin and (before.get("walls") or {}).get("hollow_skin") and not (after.get("walls") or {}).get("hollow_skin"):
+        fixed.append("hollow skin -> closed thick shell")
+    return [
+        chk("open edges not more than before", f"{before.get('boundary_edges')} -> {after.get('boundary_edges')}", "<= before",
+            (after.get("boundary_edges") or 0) <= (before.get("boundary_edges") or 0)),
+        chk("non-manifold edges not more than before", f"{before.get('non_manifold_edges')} -> {after.get('non_manifold_edges')}", "<= before",
+            (after.get("non_manifold_edges") or 0) <= (before.get("non_manifold_edges") or 0)),
+        chk("self-intersections not more than before", f"{sx_b:.4f} -> {sx_a:.4f}", "<= before + 0.001", sx_a <= sx_b + 0.001),
+        chk("size kept (largest side change, m)", round(dim, 4), f"<= {round(grow * 2.2 + 0.03 * size, 4)}", dim <= grow * 2.2 + 0.03 * size),
+        chk("surface moved (p95, m)", round(dev, 5), f"<= {round(dev_lim, 5)}", dev <= dev_lim,
+            note="the thickened skin grows outward by design" if skin else ""),
+        chk("measured improvement", "; ".join(fixed) or "none", "at least one", bool(fixed)),
+    ]
+
+
 def mesh_checks(rep: dict, target: str = "general") -> list[dict]:
     """Checks from an inspection report. Open edges and non-manifold edges block only a 3D-print asset (a watertight solid is required
     there); for other targets they are reported, because an open sheet or a hollow part can be intended."""
@@ -123,14 +232,18 @@ def mesh_checks(rep: dict, target: str = "general") -> list[dict]:
         chk("triangles", rep.get("game_triangles", 0), "> 0", rep.get("game_triangles", 0) > 0),
         chk("non-finite vertices", rep.get("nonfinite_vertices", 0), "0", rep.get("nonfinite_vertices", 0) == 0),
         chk("size (m)", dims, "every side > 0", all(x > 0 for x in dims)),
-        chk("hollow skin (share of walls under 1% of size)", w.get("thin_share"), f"< {HOLLOW_LIMIT:.0%}",
-            (w.get("thin_share") or 0) < HOLLOW_LIMIT,
-            note=f"walls p10/p50/p90 {w.get('wall_mm_p10_p50_p90')} mm" + ("; a hollow skin breaks voxel and quad rebuilds. Build one "
-                                                                         "subject per picture" if w.get("hollow_skin") else "")),
+        chk("hollow skin (thin walls around a closed cavity)", bool(w.get("hollow_skin")), "no", not w.get("hollow_skin"),
+            note=f"{(w.get('thin_share') or 0):.0%} of walls under 1% of size (p10/p50/p90 {w.get('wall_mm_p10_p50_p90')} mm); "
+                 f"cavity enclosure {w.get('enclosure_median')} (skin from 0.9)" + ("; a hollow skin breaks voxel and quad rebuilds: repair "
+                                                                                   "it (solid from skin) or build one subject per picture"
+                                                                                   if w.get("hollow_skin") else "")),
         chk("open edges (after merging seam duplicates)", rep.get("boundary_edges", 0), "0" if printing else "reported",
             rep.get("boundary_edges", 0) == 0, gate=printing),
         chk("non-manifold edges", rep.get("non_manifold_edges", 0), "0" if printing else "reported", rep.get("non_manifold_edges", 0) == 0,
             gate=printing),
+        chk("self-intersecting faces (share)", (rep.get("self_intersections") or {}).get("share"), f"<= {SELF_X_LIMIT:.0%}",
+            ((rep.get("self_intersections") or {}).get("share") or 0) <= SELF_X_LIMIT,
+            note=f"{(rep.get('self_intersections') or {}).get('pairs', 0)} crossing triangle pairs; a crumpled surface has thousands"),
         chk("inconsistently wound edges", rep.get("inconsistent_winding_edges", 0), "reported", rep.get("inconsistent_winding_edges", 0) == 0,
             gate=False),
         chk("degenerate faces", rep.get("degenerate_faces", 0), "reported", rep.get("degenerate_faces", 0) == 0, gate=False),

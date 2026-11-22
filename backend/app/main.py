@@ -798,7 +798,9 @@ def _model_dir(name: str) -> Path:
 
 
 @app.get("/api/3d/models")
-def models3d():
+def models3d(all: bool = False):
+    """The 3D library. Meshes an Asset Pipeline run made (report.json pipeline_run) live in their pipeline project as versions and
+    are left out unless all=true (22 Nov 2026: every HD-mesh run also showed up here as a second copy)."""
     out = []
     def born(p):  # when the model was generated (the folder's own time changes whenever a preview is cached)
         f = p / "source" / "comfyui_original.glb"
@@ -808,6 +810,8 @@ def models3d():
             rep = json.loads((d / "report.json").read_text(encoding="utf-8"))
             if (rep.get("final_check") or {}).get("ok") is False:
                 continue   # failed its final check: listed by /api/3d/builds as a failed build, never as a model
+            if rep.get("pipeline_run") and not all:
+                continue
             a = next((x for x in db.list_assets("model3d", 500) if x["path"] == str(d / "model.glb")), None)
             topo = rep.get("topology") or {}
             out.append({"name": d.name, "dir": str(d), "triangles": rep["verify"]["triangles"], "textures": len(rep.get("textures", [])),
