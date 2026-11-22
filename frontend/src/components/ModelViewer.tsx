@@ -112,7 +112,8 @@ export default function ModelViewer({ url, edgesUrl = null, partEdges = null, wi
     renderer.domElement.addEventListener("pointerdown", onDown);
     renderer.domElement.addEventListener("pointerup", onUp);
     let raf = 0;
-    const loop = () => { raf = requestAnimationFrame(loop); controls.update(); renderer.render(scene, s.cam); };
+    const clock = new THREE.Clock();
+    const loop = () => { raf = requestAnimationFrame(loop); controls.update(); s.mixer?.update(clock.getDelta()); renderer.render(scene, s.cam); };
     loop();
     return () => {
       cancelAnimationFrame(raf); ro.disconnect(); controls.dispose(); tc.detach(); tc.dispose();
@@ -177,6 +178,11 @@ export default function ModelViewer({ url, edgesUrl = null, partEdges = null, wi
       const scale = 1.6 / Math.max(size.x, size.y, size.z, 1e-6);
       obj.scale.setScalar(scale); obj.position.sub(center.multiplyScalar(scale)); obj.position.y += (size.y * scale) / 2;
       s.root.add(obj); s.loaded = obj;
+      s.mixer = null;
+      if (gltf.animations?.length) {          // a rigged and animated model plays its (first) clip in a loop
+        s.mixer = new THREE.AnimationMixer(obj);
+        s.mixer.clipAction(gltf.animations[0]).play();
+      }
       obj.updateMatrixWorld(true);
       let tris = 0, verts = 0, meshes = 0; const mats = new Set<string>(); const texs = new Map<string, any>();
       const parts: ViewerPart[] = [];

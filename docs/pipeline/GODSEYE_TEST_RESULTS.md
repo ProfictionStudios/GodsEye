@@ -1,5 +1,45 @@
 # Test results
 
+## Batch 8 (23 Nov 2026)
+
+| Test | Where | Result |
+|---|---|---|
+| Backend suite | `backend/tests` | **241 passed** (39 pipeline tests) |
+| Rig and animation checks: a failed pose, fewer than 5 poses, partial skin, over 4 influences, unnormalised weights and missing bones each fail their gate; a clip with no moving bones or sinking 8% into the floor fails | test | Pass |
+| Mesh2Motion's CC0 mannequin with its rig removed: rig stage as a `pipeline_task` job → rig check biped, T-pose, facing −Y → 22 bones, all retarget roles, skin 100%, 0 over 4 influences, mesh unchanged (< 1e-5 m) → **6/6 poses passed**, every gate passed; pose sheet and skeleton picture stored | test | Pass |
+| The same rig with the left thigh's weights moved onto the head fails exactly the deformation gate | test | Pass |
+| A box is refused by the rig check with 2 reasons (no legs, no arms held out) | test | Pass |
+| Animation with a stand-in for MoMask (the jumping-jacks track sampled from the same mannequin): retargeted, ≥ 10 bones move, ≤ 2% below the floor, same mesh as the rig, every gate passed; then the same motion as an Anim Studio motion (`studio_motion`); then a new mesh makes the rig and its animation stale (kept, files intact) | test | Pass |
+| Tripo rig against a fake server: blocked while off; rig-check body `{"input": "file_1"}`; rig body `{"input", "model": "v3.0-20260909", "rig_type": "biped", "out_format": "glb", "spec": "mixamo"}`; 25 credits recorded; 6/6 poses on the returned rig; task checkpointed, key never stored. Retarget body `{"input": "rg1", "animations": ["preset:walk"], ...}` (an unknown preset dropped), 10 credits, the clip measured | test | Pass |
+| Anim Studio tests (`test_anim.py`) with the changed `blender_rig.py` | test | 4 pass |
+
+### Live on the real backend: "Adventurer (Batch 8 live)" `ba2dea0ffa814c4c`
+
+| Stage | Result |
+|---|---|
+| Reference | MiniMax H3 picture of a T-pose adventurer (seed 8812), stored and approved |
+| HD mesh | TRELLIS.2 + Pixal3D: 699,930 triangles, 0.90 × 0.20 × 0.89 m; 8 open edges, 4 non-manifold edges (reported) |
+| Retopo | 32 s: 11,176 quads (budget 12,000), one closed piece, outline 97.7%, surface lost 0.29% |
+| UV | 929 islands, 71% coverage, overlap 0.49% |
+| Texture | 2048 px in 25 s: unbaked 0.25%, invalid normal texels 0.01% |
+| Rig check | biped, T-pose, symmetry 0.93, facing −Y, legs apart |
+| Rig, attempt 1 | **Failed the gate**: bone heat weighted none of the 16,802 vertices (the GLB is split along 929 UV islands, and the model is 0.89 m tall). Everything got nearest-bone weights, and only 3/6 poses passed. Kept as a failed version |
+| Rig, attempt 2 (after the fix) | Bone heat on a welded copy (11,171 vertices) scaled to 2 m: **every vertex weighted by heat, 6/6 poses passed**, largest volume change 1.3%, mesh unchanged (3e−8 m). Shoulders at ±8.6 cm (before the armpit fix: ±7.2 cm, inside the chest) |
+| Animation | GENERATE MOTION "a person walks forward confidently", 4 s, in place, seed 21: MoMask 41 s on the GPU, 56 s in all. 95 frames, 22/22 bones move, stretched 0.08%, squashed 0.06%, 1.3 cm below the floor at worst (1.4% of height). Every gate passed. The frames show a walk |
+
+**Browser check:**
+- The Rig row has Check rig ("Can be rigged automatically: biped, T-pose, symmetry 0.933…") and RIG AUTOMATICALLY.
+- Rig v2 shows the skeleton picture, the pose sheet and the per-pose table.
+- GENERATE MOTION stays disabled until a prompt is typed.
+- "Inspect in 3D" on the animation plays the clip: canvas frames 0.6 s apart differ once the camera has settled. On the rig version they are identical.
+- Every pipeline request returned 200.
+
+### Not verified in Batch 8
+- Mesh2Motion by hand: the send and import endpoints were not run live. The import path is the same as Tripo's (same-mesh check and deformation test, which are tested).
+- Tripo rig and retarget with a real key.
+- An A-pose or a non-humanoid (the rig check refuses non-bipeds; Tripo's creature rig types are untested).
+- Characters with loose pieces (hair cards, capes): bone heat fills fewer vertices there, and the nearest-bone share is reported.
+
 ## Batch 7 (23 Nov 2026)
 
 | Test | Where | Result |

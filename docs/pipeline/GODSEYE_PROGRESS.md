@@ -1,5 +1,37 @@
 # Progress: 3D Asset Pipeline
 
+## Batch 8: rig and animation (23 Nov 2026)
+
+**Done**
+- **Rig check:** from the front silhouette it finds the legs apart, the arms out, the armpits, the neck, T / A pose, symmetry and facing, and says why a mesh cannot be rigged automatically.
+- **Automatic humanoid rig** (`blender_autorig`, a job):
+  - a 22-bone Mixamo-named skeleton placed on those landmarks;
+  - bone-heat weights computed on a welded copy scaled to 2 m, then copied to the original vertices;
+  - at most 4 influences, normalised;
+  - the mesh is checked to be unchanged at rest.
+- **Gate:** a rig passes only after the 6-pose joint deformation test (arm raise, elbow, knee, leg raise, spine twist, head turn) passes every pose. It also needs full skin, at most 4 influences, normalised weights, and the retarget bones recognised. A pose sheet and the skeleton drawn over the rest pose go with every rig version.
+- **Rig by hand:** "Send to Mesh2Motion" makes an Anim Studio character from the approved model. Its rigged version is imported back, checked to be the same mesh, and tested the same way.
+- **Optional Tripo rig:** rig-check, then rig v3.0 with Mixamo names, task checkpointed. Fake-server tested.
+- **Animation stage** (jobs):
+  - MoMask text-to-motion, cleaned and retargeted onto the approved rig (the Anim Studio's code, shared);
+  - or a motion saved in the Anim Studio;
+  - or Tripo presets on a Tripo rig.
+- **Animation checks:** each clip is measured over its frames: skin stretch and collapse, sinking into the floor, bones that move, same mesh as the rig. Six frames are shown from a three-quarter view.
+- **UI:**
+  - Check rig, RIG AUTOMATICALLY, Mesh2Motion send and import, Tripo;
+  - GENERATE MOTION (prompt, seconds, in place, loop, seed), Anim Studio motions, Tripo presets;
+  - rig and animation pictures and measures on each version;
+  - the 3D viewer plays a model's clip.
+- **Fixed while testing:**
+  - the inspection counted the 80-triangle bone shape Blender's glTF importer adds to skinned files;
+  - bone heat weighted no vertex of a real generated character (UV-seam splits, small scale): fixed by binding a welded, scaled copy;
+  - shoulders were placed inside the chest on a character with a sloping armpit: the armpit is now where the arm's lower edge leaves the arm's line.
+- **Live:** a T-pose adventurer went from an H3 picture to a walking character, through reference, HD mesh, retopo, UV, texture, rig and animation. The rig passed 6/6 and the walk passed every gate.
+
+**Verified:** see [GODSEYE_TEST_RESULTS.md](GODSEYE_TEST_RESULTS.md), Batch 8.
+
+**Next:** Batch 9, export and engine paths: formats, Unity / Unreal / Blender presets, re-import and compare (Test G).
+
 ## Batch 7: texture stage, by button only (23 Nov 2026)
 
 **Done**

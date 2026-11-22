@@ -61,13 +61,18 @@ Batch 7 is done (architecture §3.12).
 - **Correction:** Hunyuan3D 2.1 PBR paint is not installed (this file said "installed" before Batch 7).
 - Texture versions on the rock (v1, v2) and the fan (v2) wait for the user's approval.
 
-Start **Batch 8** (rig and animation; architecture §4: "a rig counts as passed only after measured joint deformation"):
-1. A rig check on the approved geometry: does it need a rig (spec `rig`, category), is it a single connected body, T- or A-pose, scale and up axis.
-2. A rig provider. Start from what exists: `backend/app/anim/` (Mesh2Motion bridge, `blender_rig.py` skeleton fit and weights).
-3. A measured joint deformation test as the gate: pose each joint through its range, then measure volume loss, self-intersections and candy-wrapper twist.
-4. A motion preview stage (`animation`) on the approved rig.
-5. Rig versions tied to the geometry version. A new mesh makes them stale (`DEPENDS`).
+Batch 8 is done (architecture §3.13).
+- Rig check plus an automatic humanoid rig (`anim/blender_autorig.py`), gated by the 6-pose deformation test.
+- Mesh2Motion send and import, and an optional Tripo rig.
+- Animation from MoMask, Anim Studio motions or Tripo presets, measured over its frames.
+- Live character: "Adventurer (Batch 8 live)" `ba2dea0ffa814c4c`. Its animation v1 waits for the user's approval.
 
-Live projects: the rock `f6394a409bee4e5a` and the fan `bde5197b8f3443aa` do not need rigs. A character project is needed for Batch 8.
+Start **Batch 9** (export and engine paths; architecture §4, Test G):
+1. An export stage that takes the approved geometry, plus the texture set, rig and animation when the asset has them.
+2. Formats GLB, glTF, FBX, OBJ and STL, with Unity, Unreal and Blender presets. Reuse `anim/blender_mocap.py` `export` (it re-imports every file) and `jobs.py`'s Unity and Blender hand-off (`studio.handoff_text`).
+3. Re-import every exported file and compare it with its source (Test G): dimensions, triangles, materials, maps, hierarchy, skeleton and clips.
+4. Export versions tied to their inputs, so a new texture, rig or animation makes them stale.
+
+Test assets: the adventurer (rigged and animated), the rock and the fan (static, textured).
 
 Push to GitHub after every task (`git push origin main`): the user asked for this on 22 Nov 2026.

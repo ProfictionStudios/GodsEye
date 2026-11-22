@@ -402,17 +402,11 @@ def bone_map(cid: str, which: str = "current") -> dict:
     return CH.run_blender("map", CH.file_of(cid, which), script="blender_mocap.py", timeout=300)
 
 
-def apply_motion(cid: str, mid: str, which: str = "current", opts: dict | None = None) -> dict:
-    """Cleans the track, estimates root motion (one camera), retargets it onto a version of the character in Blender and saves a new version
-    that keeps the version's other animations."""
-    o = dict(opts or {})
-    ch = CH.load(cid)
-    meta = next((m for m in ch.get("motions", []) if m["id"] == mid), None)
-    if not meta:
-        raise FileNotFoundError("no such motion")
-    track, rep = clean(load_track(cid, mid), smooth=float(o.get("smooth", 0.5)), max_gap_s=float(o.get("max_gap_s", 0.5)),
-                       min_conf=float(o.get("min_conf", 0.3)))
-    root_rep, depth_rep = {}, {}
+def prepare_track(track: dict, o: dict) -> tuple[dict, dict, dict]:
+    """Before a retarget: cleaning, depth refinement and the root estimate of a one-camera track. Shared by the Anim Studio and the asset
+    pipeline's animation stage. Returns (track, cleaning report, root report)."""
+    track, rep = clean(track, smooth=float(o.get("smooth", 0.5)), max_gap_s=float(o.get("max_gap_s", 0.5)), min_conf=float(o.get("min_conf", 0.3)))
+    root_rep = {}
     if track.get("root") == "hip_centered" and track.get("image") and o.get("refine_depth", True):
         track, depth_rep = refine_depth(track)
         track, _ = clean(track, smooth=min(1.0, float(o.get("smooth", 0.5)) * 0.6), max_gap_s=0.0, min_conf=0.0)   # settle the rebuilt depth
@@ -421,6 +415,18 @@ def apply_motion(cid: str, mid: str, which: str = "current", opts: dict | None =
         offs, root_rep = root_from_image(track, float(o.get("fov_deg", 60)))
         if offs:
             track["root_offset"] = offs
+    return track, rep, root_rep
+
+
+def apply_motion(cid: str, mid: str, which: str = "current", opts: dict | None = None) -> dict:
+    """Cleans the track, estimates root motion (one camera), retargets it onto a version of the character in Blender and saves a new version
+    that keeps the version's other animations."""
+    o = dict(opts or {})
+    ch = CH.load(cid)
+    meta = next((m for m in ch.get("motions", []) if m["id"] == mid), None)
+    if not meta:
+        raise FileNotFoundError("no such motion")
+    track, rep, root_rep = prepare_track(load_track(cid, mid), o)
     src = CH.file_of(cid, which)
     name = (o.get("name") or meta["name"])[:60]
     bo = {"name": name, "mapping": o.get("mapping") or {}}

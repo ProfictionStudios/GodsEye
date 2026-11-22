@@ -38,6 +38,11 @@ def load(path):
 try:
     bpy.ops.wm.read_factory_settings(use_empty=True)
     load(src)
+    # not the bone-display shape the glTF importer adds to every skinned file (an 80-triangle "Icosphere"; seen 23 Nov 2026: a rigged copy
+    # of a mesh measured 80 triangles more than the mesh)
+    shapes = {pb.custom_shape for a in bpy.context.scene.objects if a.type == "ARMATURE" for pb in a.pose.bones if pb.custom_shape}
+    for s in shapes:
+        bpy.data.objects.remove(s, do_unlink=True)
     objs = [o for o in bpy.context.scene.objects if o.type == "MESH"]
     if not objs:
         raise RuntimeError("the file holds no mesh")

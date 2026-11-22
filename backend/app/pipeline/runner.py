@@ -83,6 +83,14 @@ async def validate_version(v: dict, spec: dict, run_id: str | None) -> dict:
         checks = [validators.chk("files unchanged since stored (SHA-256)", store.intact(v), "all match", store.intact(v))]
         checks += validators.texture_checks((v.get("settings") or {}).get("texture") or {})
         summary = ""
+    elif v["kind"] == "rig":
+        checks = [validators.chk("files unchanged since stored (SHA-256)", store.intact(v), "all match", store.intact(v))]
+        checks += validators.rig_checks((v.get("settings") or {}).get("rig") or {})
+        summary = ""
+    elif v["kind"] == "animation":
+        checks = [validators.chk("files unchanged since stored (SHA-256)", store.intact(v), "all match", store.intact(v))]
+        checks += validators.animation_checks((v.get("settings") or {}).get("animation") or {})
+        summary = ""
     elif v["kind"] == "uv":
         checks = [validators.chk("files unchanged since stored (SHA-256)", store.intact(v), "all match", store.intact(v))]
         checks += validators.uv_checks((v.get("settings") or {}).get("uv") or {})

@@ -1,6 +1,6 @@
 # Pipeline state (checkpoint)
 
-Last updated 23 Nov 2026, at the end of Batch 7.
+Last updated 23 Nov 2026, at the end of Batch 8.
 
 | Batch | State | Evidence |
 |---|---|---|
@@ -11,11 +11,15 @@ Last updated 23 Nov 2026, at the end of Batch 7.
 | 5. Segmentation into volumes, part editing | **Done** | `7e86646` |
 | 6. Retopo and UV stages (jobs, mesh-first) | **Done** (see the test results) | `retopo_geometry`, `uv_unwrap` and `combine_parts` modes; 34 pipeline tests; live on the rock and the fan |
 | 7. Texture stage (explicit button) | **Done** (see the test results) | `texture_bake`, `render_side` and `project_edit` modes; providers `blender_texture_bake`, `texture_region_edit` and `tripo_texture` (optional); 38 pipeline tests including Test E; live on the rock and the fan |
-| 8. Rig and animation | Not started | — |
+| 8. Rig and animation | **Done** (see the test results) | `anim/blender_autorig.py` (`rigcheck`, `autorig`, `rigtest`, `animcheck`); providers `blender_autorig`, `mesh2motion_import`, `tripo_rig`, `momask_motion`, `studio_motion`, `tripo_retarget`; 39 pipeline tests (241 in the suite); live adventurer rigged (6/6) and walking |
 | 9. Export and engine paths | Not started | — |
 | 10. Regression A to G | Not started. Test D (Batch 2) and Test C (Batch 4) passed live | — |
 
 **Live projects:**
+- "Adventurer (Batch 8 live)" `ba2dea0ffa814c4c`, a character for animation:
+  - reference, hd_mesh v1, retopo_mesh v1 (11,176 quads), uv v1, texture_set v1 and rig v2 (6/6 poses) are approved for the live test;
+  - rig v1 failed (bone heat, since fixed);
+  - animation v1 (MoMask walk) passed every gate and **waits for the user's approval**.
 - "Hollow rock (Test C, generator source)" `f6394a409bee4e5a`:
   - geometry = retopo_mesh v1 (5,379 quads); uv v3 approved and current;
   - texture_set v1 (baked) and v2 (moss region edit) passed every gate and **wait for the user's approval**.

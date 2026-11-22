@@ -149,6 +149,26 @@ The colour and normal checks run at the map's own resolution, over the UV covera
 | Rock, 4096 px | 0.0% | 0.29% | 0.009 / 0.028 |
 | Fan, 4096 px | 0.46% | 0.18% | 0.015 / 0.044 |
 
+## Rig and animation versions (Batch 8)
+
+| Check | Limit | Gate |
+|---|---|---|
+| Rig: mesh unchanged at rest (auto rig: largest vertex move) / same mesh as the approved geometry (imported: triangles, size within 1%) | Unchanged | Yes |
+| Rig: joint deformation test, poses passed / run (arm raise, elbow, knee, leg raise, spine twist, head turn) | At least 5 run, all passed | Yes |
+| Rig: skin covers every vertex | At least 0.999 | Yes |
+| Rig: vertices with more than 4 influences | 0 | Yes |
+| Rig: weights not normalised | 0 | Yes |
+| Rig: bones a retarget needs (hips, both thighs, shins, upper arms, forearms) | All recognised | Yes |
+| Rig: largest volume change in a test pose, bones, rest pose, nearest-bone share | — | No: reported |
+| Animation: same mesh as the rig | Unchanged | Yes |
+| Animation: frames / bones that move | At least 2 / at least 3 | Yes |
+| Animation: edges stretched over 2× at the worst sampled frame | At most 0.2% | Yes |
+| Animation: edges squashed under 0.35× at the worst sampled frame | At most 0.4% | Yes |
+| Animation: lowest point below the floor | At most 2% of the height | Yes |
+| Animation: length, root travel, feet off the floor | — | No: reported |
+
+Each deformation pose fails on more than 0.2% of edges stretched over 2×, more than 0.4% squashed under 0.35×, more than 20 unweighted vertices moving, or more than 20 vertices weighted to a bone far away. These limits come from the Anim Studio, where they were set on Mesh2Motion's human: the good rig passes 6 of 6, and the deliberately broken one fails 3 of 6. The animation limits reuse the same stretch and squash thresholds, as first values.
+
 ## How the fold limit was set (measured 22 Nov 2026)
 
 | Game mesh | Folded share |

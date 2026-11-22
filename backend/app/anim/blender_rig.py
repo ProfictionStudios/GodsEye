@@ -129,6 +129,17 @@ def analyse():
     return r
 
 
+def _volume(verts, o):
+    """Signed volume of a mesh from given vertex positions (posed or at rest); open meshes give a number that is still comparable."""
+    m = o.data
+    m.calc_loop_triangles()
+    v = 0.0
+    for t in m.loop_triangles:
+        a, b, c = verts[t.vertices[0]], verts[t.vertices[1]], verts[t.vertices[2]]
+        v += a.dot(b.cross(c)) / 6.0
+    return v
+
+
 def seg_dist(p, a, b):
     ab = b - a
     t = 0.0 if ab.length_squared < 1e-12 else max(0.0, min(1.0, (p - a).dot(ab) / ab.length_squared))
@@ -140,8 +151,9 @@ TESTS = [("arm_raise", "l_upperarm", Euler((0, 0, math.radians(-70)))), ("elbow_
          ("spine_twist", "spine", Euler((0, math.radians(35), 0))), ("head_turn", "head", Euler((0, math.radians(45), 0)))]
 
 
-def deform():
-    load(src)
+def deform(path=None, render=None):
+    """render: optional callable(name) called with each pose set (the pipeline renders a picture of every test pose)."""
+    load(path or src)
     arms = [o for o in bpy.context.scene.objects if o.type == "ARMATURE"]
     ms = [o for o in meshes() if any(m.type == "ARMATURE" for m in o.modifiers)]
     if not arms or not ms:
@@ -199,9 +211,14 @@ def deform():
         if squashed / max(n_e, 1) > 0.004: problems.append("collapse (e.g. shoulder / elbow / knee pinching)")
         if moved_far > 20: problems.append("vertices far from the joint move: wrong bone influence")
         if distant > 20: problems.append(f"{distant} vertices far from {b.name} are weighted to it: wrong bone influence")
+        vol0 = sum(_volume(rest[o.name], o) for o in ms)
+        vol1 = sum(_volume(world_verts(o, dg), o) for o in ms)
         out.append({"test": name, "bone": b.name, "edges": n_e, "stretched": stretched, "squashed": squashed, "far_vertices_moved": moved_far,
-                    "distant_weighted": distant,
+                    "distant_weighted": distant, "stretched_share": round(stretched / max(n_e, 1), 5), "squashed_share": round(squashed / max(n_e, 1), 5),
+                    "volume_change": round((vol1 - vol0) / vol0, 4) if abs(vol0) > 1e-12 else None,
                     "ok": not problems, "problems": problems})
+        if render:
+            render(name)
         pb.rotation_euler = (0, 0, 0)
     bpy.ops.object.mode_set(mode="OBJECT")
     ran = [t for t in out if "ok" in t]
@@ -302,11 +319,12 @@ def break_weights():
     return {"ok": True, "moved_vertices": moved, "file": dst}
 
 
-try:
-    res.update({"analyse": analyse, "deform": deform, "topose": topose, "_break": break_weights}[mode]())
-    res["ok"] = True if mode == "analyse" else res.get("ok", False)
-    res["done"] = True
-except Exception as e:
-    res["error"] = f"{type(e).__name__}: {e}"
-    res["trace"] = traceback.format_exc()[-1500:]
-json.dump(res, open(out, "w", encoding="utf-8"))
+if __name__ == "__main__" and mode in ("analyse", "deform", "topose", "_break"):   # blender_autorig.py imports this file for its helpers
+    try:
+        res.update({"analyse": analyse, "deform": deform, "topose": topose, "_break": break_weights}[mode]())
+        res["ok"] = True if mode == "analyse" else res.get("ok", False)
+        res["done"] = True
+    except Exception as e:
+        res["error"] = f"{type(e).__name__}: {e}"
+        res["trace"] = traceback.format_exc()[-1500:]
+    json.dump(res, open(out, "w", encoding="utf-8"))

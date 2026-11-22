@@ -167,8 +167,8 @@ def test_stage_is_blocked_until_its_input_is_approved(tmp_path):
 
 def test_unbuilt_stage_blocks_and_never_switches_provider(tmp_path):
     p = store.create_project("Sword")
-    r = asyncio.run(runner.start(p["id"], "rig", override=True))
-    assert r["state"] == S.BLOCKED and "Batch 8" in r["history"][-1]["note"]
+    r = asyncio.run(runner.start(p["id"], "export", override=True))
+    assert r["state"] == S.BLOCKED and "Batch 9" in r["history"][-1]["note"]
     with pytest.raises(KeyError):
         providers.get("texture", "local_hd")
 
@@ -959,3 +959,210 @@ def test_tripo_texture_is_baked_onto_the_approved_uvs_and_records_credits(tmp_pa
     assert left[0] > 2 * left[2] and right[2] > 2 * right[0], (left, right)
     job = db.get_job(r["job_id"])
     assert job["params"]["tripo_task"] == "tx1" and "sk-test-123" not in json.dumps(job)        # checkpoint kept, key never stored
+
+
+# ------------------------------------------------------------------ Batch 8: rig and animation (a rig counts only after measured deformation)
+def test_rig_and_animation_checks_hold_their_limits():
+    tests = [{"test": n, "ok": True, "volume_change": 0.01} for n in ("arm_raise", "elbow_bend", "knee_bend", "leg_raise", "spine_twist", "head_turn")]
+    good = {"geometry_unchanged": True, "rest_deviation_m": 0.0, "deformation": {"tests": tests, "passed": 6, "ran": 6}, "missing_roles": [],
+            "analysis": {"skin": {"coverage": 1.0, "more_than_4_influences": 0, "not_normalised": 0}, "pose": {"type": "T-pose"}}, "bones": 22}
+    assert all(c["passed"] for c in validators.rig_checks(good))
+    bad_pose = {**good, "deformation": {"tests": tests[:5] + [{"test": "head_turn", "ok": False, "problems": ["collapse"]}]}}
+    assert {c["name"] for c in validators.rig_checks(bad_pose) if c["gate"] and not c["passed"]} == {"joint deformation test (poses passed / run)"}
+    untested = {**good, "deformation": {"tests": tests[:3]}}                          # too few poses ran: not a pass
+    assert not next(c for c in validators.rig_checks(untested) if c["name"].startswith("joint deformation"))["passed"]
+    sloppy = {**good, "missing_roles": ["l_shin"], "analysis": {"skin": {"coverage": 0.97, "more_than_4_influences": 12, "not_normalised": 3}}}
+    assert {c["name"] for c in validators.rig_checks(sloppy) if c["gate"] and not c["passed"]} == {
+        "skin covers every vertex", "vertices with more than 4 influences", "weights not normalised",
+        "bones a retarget needs (hips, thighs, shins, upper arms, forearms)"}
+    clip = {"frames": 90, "moving_bones": 20, "stretched_share_max": 0.0, "squashed_share_max": 0.0001, "below_floor_share": 0.005,
+            "same_mesh_as_rig": {"same": True, "triangles": [100, 100]}}
+    assert all(c["passed"] for c in validators.animation_checks(clip))
+    sunk = {**clip, "below_floor_share": 0.08, "moving_bones": 0}
+    assert {c["name"] for c in validators.animation_checks(sunk) if c["gate"] and not c["passed"]} == {
+        "bones that move", "lowest point below the floor (share of height)"}
+
+
+HUMAN = Path(__file__).resolve().parents[2] / "vendor" / "mesh2motion-app" / "static" / "assets" / "human" / "model.glb"
+human = pytest.mark.skipif(not (find_blender() and HUMAN.is_file()), reason="needs Blender and Mesh2Motion's CC0 human")
+STRIP = r'''
+import bpy, sys
+a = sys.argv[sys.argv.index("--") + 1:]
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.import_scene.gltf(filepath=a[0])
+arms = [o for o in bpy.context.scene.objects if o.type == "ARMATURE"]
+shapes = {pb.custom_shape for x in arms for pb in x.pose.bones if pb.custom_shape}
+for arm in arms:
+    if arm.animation_data:
+        arm.animation_data_clear()
+    for pb in arm.pose.bones:
+        pb.matrix_basis.identity()
+bpy.context.view_layer.update()
+ms = [o for o in bpy.context.scene.objects if o.type == "MESH" and o not in shapes]
+for o in ms:
+    mw = o.matrix_world.copy()
+    for m in [m for m in o.modifiers if m.type == "ARMATURE"]:
+        o.modifiers.remove(m)
+    o.parent = None
+    o.matrix_world = mw
+    o.vertex_groups.clear()
+for x in list(bpy.context.scene.objects):
+    if x not in ms:
+        bpy.data.objects.remove(x, do_unlink=True)
+bpy.ops.object.select_all(action="SELECT")
+bpy.ops.export_scene.gltf(filepath=a[1], export_format="GLB", export_animations=False, export_skins=False)
+'''
+
+
+def _unrigged_human(tmp_path):
+    """Mesh2Motion's CC0 mannequin with its skeleton and weights taken away: an unrigged T-pose character."""
+    import subprocess
+    s = tmp_path / "strip.py"
+    s.write_text(STRIP, encoding="utf-8")
+    out = tmp_path / "mannequin.glb"
+    subprocess.run([find_blender()["exe"], "-b", "--factory-startup", "--python", str(s), "--", str(HUMAN), str(out)], capture_output=True, timeout=300)
+    assert out.is_file()
+    return out
+
+
+def _character_project(tmp_path):
+    p = store.create_project("Mannequin", category="character", target="animation", rig=True)
+    hd = store.add_version(p["id"], "hd_mesh", "hd_mesh", [{"src": str(_unrigged_human(tmp_path)), "role": "mesh"}])
+    store.add_validation(p["id"], version_id=hd["id"], run_id=None, kind="deterministic", checks=[validators.chk("m", 1, "1", True)],
+                         summary=json.dumps(validators.inspect_file(store.file_path(hd, "mesh"))))
+    store.approve(hd["id"])
+    return p, store.version(hd["id"])
+
+
+def _stand_in_momask(monkeypatch):
+    """MoMask needs its GPU environment: tests use the mocap fixture (jumping jacks sampled from the same mannequin) as its motion."""
+    from app.anim import momask, motion as M
+    track = json.loads((Path(__file__).parent / "fixtures" / "mocap_jumping_jacks_gt.json").read_text())
+    seen = {}
+
+    def run(req, timeout=900):
+        seen.update(req)
+        return {"ok": True, "device": "cpu (stand-in)", "seconds": 0.0, "samples": [{"joints": [[[0.0, 0.0, 0.0]] * 22] * 31, "frames": 31}]}
+    monkeypatch.setattr(momask, "status", lambda: {"installed": True})
+    monkeypatch.setattr(momask, "run", run)
+    monkeypatch.setattr(momask, "postprocess", lambda joints, *a, **k: joints)
+    monkeypatch.setattr(M, "from_smpl22", lambda joints, fps=20.0: json.loads(json.dumps(track)))
+    return seen, track
+
+
+@human
+def test_automatic_rig_passes_only_after_measured_deformation_then_a_motion_is_measured(tmp_path, job_queue_inline, monkeypatch):
+    from app.anim import characters as CH, motion as M
+    p, hd = _character_project(tmp_path)
+    assert [w["stage"] for w in stages.workflow(store.spec(p["id"]))][-3:] == ["rig", "animation", "export"]
+    r = asyncio.run(runner.start(p["id"], "rig"))
+    assert r["state"] == S.WAITING, (r["state"], r.get("error"))
+    assert db.get_job(r["job_id"])["kind"] == "pipeline_task"
+    v = store.version(r["outputs"][0])
+    rig = v["settings"]["rig"]
+    assert v["kind"] == "rig" and v["inputs"] == [hd["id"]] and v["parent_id"] == hd["id"]
+    assert rig["geometry_unchanged"] and rig["rest_deviation_m"] < 1e-5                       # the mesh at rest is exactly the approved one
+    assert rig["rig_check"]["riggable"] and rig["rig_check"]["pose"] == "T-pose" and rig["rig_check"]["facing"] == "-Y"
+    assert rig["bones"] == 22 and not rig["missing_roles"] and rig["deformation"]["ran"] == 6 and rig["deformation"]["passed"] == 6
+    assert rig["analysis"]["skin"]["coverage"] == 1.0 and rig["analysis"]["skin"]["more_than_4_influences"] == 0
+    checks = store.validations(v["id"])[-1]["checks"]
+    assert all(c["passed"] for c in checks if c["gate"]), checks
+    assert {"mesh", "preview", "rig_poses"} <= {f["role"] for f in v["files"]}
+    # the gate catches a broken rig: the left thigh's weights moved onto the head
+    broken = tmp_path / "broken.glb"
+    assert CH.run_blender("_break", store.file_path(v, "mesh"), extra=[str(broken)])["moved_vertices"] > 50
+    rep, _ = asyncio.run(providers._rig_test(broken, tmp_path / "broken_test"))
+    failed = {c["name"] for c in validators.rig_checks({**rep, "geometry_unchanged": True, "rest_deviation_m": 0.0}) if c["gate"] and not c["passed"]}
+    assert failed == {"joint deformation test (poses passed / run)"}
+    # a box is not a biped: the rig check says why
+    rc = providers._anim_blender("rigcheck", write_glb(tmp_path / "box.glb", *cube()), [])
+    assert rc["ok"] and not rc["riggable"] and len(rc["reasons"]) == 2
+    runner.approve(v["id"])
+    # animation: a motion (stand-in for MoMask) retargeted onto the approved rig and measured over its frames
+    seen, track = _stand_in_momask(monkeypatch)
+    a = asyncio.run(runner.start(p["id"], "animation", settings={"prompt": "jumping jacks", "seed": 5}))
+    assert a["state"] == S.WAITING, (a["state"], a.get("error"))
+    assert seen["text"].startswith("jumping jacks") and seen["seed"] == 5
+    av = store.version(a["outputs"][0])
+    an = av["settings"]["animation"]
+    assert av["kind"] == "animation" and av["inputs"] == [v["id"]] and an["same_mesh_as_rig"]["same"]
+    assert an["moving_bones"] >= 10 and an["frames"] >= 20 and an["below_floor_share"] <= 0.02
+    assert all(c["passed"] for c in store.validations(av["id"])[-1]["checks"] if c["gate"])
+    assert {"mesh", "preview", "track"} <= {f["role"] for f in av["files"]}
+    # a motion saved in the Anim Studio, applied the same way (the character store in a temporary folder)
+    monkeypatch.setattr(CH, "ROOT", tmp_path / "characters")
+    CH.save({"id": "c1", "name": "studio", "source": "test", "original": "o.glb", "created": 0, "versions": [], "current": None, "motions": [],
+             "history": []})
+    m = M.save_motion("c1", "jacks", "video", "test", track)
+    s2 = asyncio.run(runner.start(p["id"], "animation", provider="studio_motion", settings={"character": "c1", "motion": m["id"]}))
+    assert s2["state"] == S.WAITING, (s2["state"], s2.get("error"))
+    assert store.version(s2["outputs"][0])["settings"]["animation"]["moving_bones"] >= 10
+    # a new mesh makes the rig stale, and the rig's animations with it (kept, never deleted)
+    hd2 = store.add_version(p["id"], "hd_mesh", "hd_mesh", [{"src": str(store.file_path(hd, "mesh")), "role": "mesh"}])
+    store.add_validation(p["id"], version_id=hd2["id"], run_id=None, kind="deterministic", checks=[validators.chk("m", 1, "1", True)])
+    runner.approve(av["id"])
+    store.approve(hd2["id"])
+    assert store.version(v["id"])["stale"] and store.version(av["id"])["stale"] and store.intact(store.version(av["id"]))
+
+
+@human
+def test_tripo_rig_and_presets_through_a_fake_server(tmp_path, tripo_env, job_queue_inline, monkeypatch):
+    import httpx
+    tr = tripo_env["tripo"]
+
+    async def real_inspect(path):                       # the fixture's canned inspection would hide a mesh mismatch: measure for real
+        return await asyncio.to_thread(validators.inspect_file, path)
+    monkeypatch.setattr(validators, "inspect", real_inspect)
+    p, hd = _character_project(tmp_path)
+    blocked = asyncio.run(runner.start(p["id"], "rig", provider="tripo_rig"))
+    assert blocked["state"] == S.BLOCKED and "off by default" in blocked["history"][-1]["note"]
+    tr.configure(enabled=True, key="sk-test-123")
+    (tmp_path / "cfg.json").write_text("{}")
+    assert providers._anim_blender("autorig", store.file_path(hd, "mesh"), [tmp_path / "remote_rig.glb", tmp_path / "cfg.json"])["ok"]
+    track = json.loads((Path(__file__).parent / "fixtures" / "mocap_jumping_jacks_gt.json").read_text())
+    (tmp_path / "track.json").write_text(json.dumps(track))
+    (tmp_path / "opts.json").write_text(json.dumps({"name": "walk", "mapping": {}}))
+    assert providers._anim_blender("apply", tmp_path / "remote_rig.glb", [tmp_path / "track.json", tmp_path / "remote_anim.glb", tmp_path / "opts.json"],
+                                   900, "blender_mocap.py")["ok"]
+    calls = []
+
+    def handler(req: httpx.Request):
+        path = req.url.path
+        calls.append((req.method, path))
+        if path == "/v3/files":
+            return httpx.Response(200, json={"code": 0, "data": {"file_token": "file_1"}})
+        if path in ("/v3/animations/rig-check", "/v3/animations/rig", "/v3/animations/retarget"):
+            calls.append(("body", path, json.loads(req.content)))
+            return httpx.Response(200, json={"code": 0, "data": {"task_id": {"/v3/animations/rig-check": "rc1", "/v3/animations/rig": "rg1",
+                                                                             "/v3/animations/retarget": "rt1"}[path]}})
+        if path == "/v3/tasks/rc1":
+            return httpx.Response(200, json={"code": 0, "data": {"status": "success", "output": {"riggable": True, "rig_type": "biped"},
+                                                                 "credits_consumed": 0.0}})
+        if path == "/v3/tasks/rg1":
+            return httpx.Response(200, json={"code": 0, "data": {"status": "success", "credits_consumed": 25.0,
+                                                                 "output": {"model_url": "https://cdn.example/out/rigged.glb"}}})
+        if path == "/v3/tasks/rt1":
+            return httpx.Response(200, json={"code": 0, "data": {"status": "success", "credits_consumed": 10.0,
+                                                                 "output": {"model_url": "https://cdn.example/out/animated.glb"}}})
+        if path == "/out/rigged.glb":
+            return httpx.Response(200, content=(tmp_path / "remote_rig.glb").read_bytes())
+        if path == "/out/animated.glb":
+            return httpx.Response(200, content=(tmp_path / "remote_anim.glb").read_bytes())
+        return httpx.Response(404, json={"code": 4001})
+    monkeypatch.setattr(tr, "TRANSPORT", httpx.MockTransport(handler))
+    r = asyncio.run(runner.start(p["id"], "rig", provider="tripo_rig"))
+    assert r["state"] == S.WAITING, (r["state"], r.get("error"))
+    bodies = {c[1]: c[2] for c in calls if c[0] == "body"}
+    assert bodies["/v3/animations/rig-check"] == {"input": "file_1"}
+    assert bodies["/v3/animations/rig"] == {"input": "file_1", "model": "v3.0-20260909", "rig_type": "biped", "out_format": "glb", "spec": "mixamo"}
+    v = store.version(r["outputs"][0])
+    assert v["provider"] == "tripo_rig" and v["settings"]["tripo"]["task_id"] == "rg1" and v["settings"]["tripo"]["credits_consumed"] == 25.0
+    assert v["settings"]["rig"]["deformation"]["passed"] == 6                                # Tripo's rig gets the same measured test
+    assert db.get_job(r["job_id"])["params"]["tripo_task"] == "rg1" and "sk-test-123" not in json.dumps(db.get_job(r["job_id"]))
+    runner.approve(v["id"])
+    t = asyncio.run(runner.start(p["id"], "animation", provider="tripo_retarget", settings={"animations": ["preset:walk", "preset:nope"]}))
+    assert t["state"] == S.WAITING, (t["state"], t.get("error"))
+    body = next(c[2] for c in calls if c[0] == "body" and c[1] == "/v3/animations/retarget")
+    assert body == {"input": "rg1", "animations": ["preset:walk"], "out_format": "glb", "animate_in_place": False}   # unknown presets dropped
+    av = store.version(t["outputs"][0])
+    assert av["settings"]["tripo"]["credits_consumed"] == 10.0 and av["settings"]["animation"]["moving_bones"] >= 10

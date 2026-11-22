@@ -212,6 +212,45 @@ async def pipeline_texture_edit(vid: str, b: TextureEdit):
     return await runner.start(v["project_id"], "texture", provider="texture_region_edit", inputs=[vid, *made_for], settings=st)
 
 
+def _rig_input(pid: str) -> dict:
+    geo = store.current(pid, "geometry")
+    if not geo:
+        raise HTTPException(409, "no approved mesh yet")
+    tex = store.current(pid, "texture")
+    return tex if tex and not tex["stale"] and geo["id"] in (tex.get("inputs") or []) else geo
+
+
+@router.post("/api/pipeline/projects/{pid}/rig-check")
+async def pipeline_rig_check(pid: str):
+    """Can the current mesh get an automatic humanoid rig? Front-silhouette landmarks (legs apart, arms out, neck), T / A pose, symmetry,
+    facing. Measures only; nothing is stored as a version."""
+    import asyncio
+    _need(pid)
+    v = _rig_input(pid)
+    r = await asyncio.to_thread(providers._anim_blender, "rigcheck", store.file_path(v, "mesh"), [], 600)
+    if not r.get("ok"):
+        raise HTTPException(422, r.get("error") or "the rig check did not run")
+    memory.update_state(pid, pipeline_rig_check={**{k: r.get(k) for k in ("riggable", "type", "pose", "reasons", "warnings", "symmetry",
+                                                                           "facing", "legs_apart")}, "version": v["id"]})
+    return {**r, "version": {"id": v["id"], "kind": v["kind"], "number": v["number"]}}
+
+
+@router.post("/api/pipeline/projects/{pid}/mesh2motion")
+async def pipeline_mesh2motion(pid: str):
+    """Rig by hand: the current (textured) mesh becomes a Mesh2Motion character in the Anim Studio; the answer has the page to open.
+    After rigging and exporting there, the rig stage's "mesh2motion_import" provider takes the character's version back."""
+    import asyncio
+
+    from ..anim import characters as CH
+    p = _need(pid)
+    v = _rig_input(pid)
+    ch = await asyncio.to_thread(CH.create, f"{p['name']} ({v['kind']} v{v['number']})", store.file_path(v, "mesh"), f"asset pipeline {pid}")
+    link = {"character": ch["id"], "version": v["id"], "url": f"/mesh2motion/?ge_char={ch['id']}&ge_file=original"}
+    memory.update_state(pid, pipeline_m2m=link)
+    memory.event(pid, "stage", f"{v['kind']} v{v['number']} sent to Mesh2Motion as character {ch['id']} (rig it there, then import)")
+    return link
+
+
 @router.post("/api/pipeline/subjects")
 async def pipeline_subjects(b: SubjectsReq):
     """Separate subjects in an uploaded picture (largest first, boxes in pixels) so the user can pick which one to build."""

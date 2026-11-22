@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, Check, ChevronDown, ChevronRight, Cloud, Layers, Loader2, Lock, Plus, RefreshCw, Sparkles, Upload, X } from "lucide-react";
 import { api } from "../api";
-import { ACTIVE, pipeline, type PCheck, type PDetail, type PNew, type PProject, type PProvider, type PRepairPlan, type PStage, type PSubjects, type PTextureEdit, type PTripo, type PVersion } from "../pipelineApi";
+import { ACTIVE, pipeline, type PCheck, type PDetail, type PNew, type PProject, type PProvider, type PRepairPlan, type PRigCheck, type PStage, type PSubjects, type PTextureEdit, type PTripo, type PVersion } from "../pipelineApi";
 import InspectViewer from "./InspectViewer";
 import ModelViewer from "./ModelViewer";
 import { Toggle } from "./ui";
@@ -202,6 +202,42 @@ function TexturePanel({ v, edit, onEdit }: { v: PVersion; edit?: PProvider; onEd
   );
 }
 
+// A rig version: the skeleton over the rest pose, the six test poses with their verdicts, and the measured numbers per pose.
+// An animation version: frames of the clip (three-quarter view). "Inspect in 3D" plays the clip.
+function RigAnimPanel({ v }: { v: PVersion }) {
+  const has = (role: string) => v.files.some((f) => f.role === role);
+  const rig = (v.settings?.rig || {}) as Record<string, any>;
+  const tests: Record<string, any>[] = rig.deformation?.tests || [];
+  const rc = rig.rig_check as Record<string, any> | undefined;
+  const img = (role: string, cls: string, title: string) => (
+    <a href={pipeline.file(v.id, role)} target="_blank" rel="noreferrer"><img src={pipeline.file(v.id, role)} className={`${cls} rounded border border-line bg-viewport object-contain`} title={title} /></a>);
+  return (
+    <div className="mt-2 text-[11.5px]">
+      {v.kind === "rig" && <>
+        <div className="flex flex-wrap gap-2">
+          {has("preview") && img("preview", "h-48 w-48", "Skeleton over the rest pose (front)")}
+          {has("rig_poses") && img("rig_poses", "h-48 max-w-full", "The six test poses, each with its measured verdict")}
+        </div>
+        {tests.length > 0 && (
+          <table className="mt-2 w-full max-w-xl">
+            <thead><tr className="text-faint"><th className="text-left">test pose</th><th className="text-left">bone</th><th className="text-right">stretched</th><th className="text-right">squashed</th><th className="text-right">volume</th><th className="text-right">verdict</th></tr></thead>
+            <tbody>{tests.map((t) => (
+              <tr key={t.test} className="border-t border-line/40">
+                <td className="py-0.5">{String(t.test).replace("_", " ")}</td><td className="text-mute">{t.bone || "—"}</td>
+                <td className="text-right">{t.stretched_share !== undefined ? `${(t.stretched_share * 100).toFixed(2)}%` : "—"}</td>
+                <td className="text-right">{t.squashed_share !== undefined ? `${(t.squashed_share * 100).toFixed(2)}%` : "—"}</td>
+                <td className="text-right">{t.volume_change != null ? `${(t.volume_change * 100).toFixed(1)}%` : "—"}</td>
+                <td className={`text-right ${t.skipped ? "text-warn" : t.ok ? "text-ok" : "text-bad"}`} title={(t.problems || []).join("; ")}>{t.skipped ? "skipped" : t.ok ? "ok" : "failed"}</td>
+              </tr>))}</tbody>
+          </table>)}
+        {rc && <div className="mt-1 text-faint">Rig check: {rc.type}, {rc.pose}, symmetry {rc.symmetry}, facing {rc.facing}{(rc.warnings || []).length ? ` · ${rc.warnings.join("; ")}` : ""}</div>}
+        {rig.method && <div className="text-faint">Method: {rig.method}{rig.weights?.method ? ` · weights: ${rig.weights.method}` : ""}</div>}
+      </>}
+      {v.kind === "animation" && has("preview") && img("preview", "w-full max-h-56", "Frames of the clip")}
+    </div>
+  );
+}
+
 function VersionCard({ v, waiting, compare, onCompare, onAction, onPartsEdit, texEdit, onTextureEdit }: {
   v: PVersion; waiting: boolean; compare: boolean; onCompare?: () => void; onAction: (a: "approve" | "reject" | "restore") => void;
   onPartsEdit?: (vid: string, ops: Record<string, unknown>[]) => Promise<void>;
@@ -210,7 +246,7 @@ function VersionCard({ v, waiting, compare, onCompare, onAction, onPartsEdit, te
   const [show3d, setShow3d] = useState(false);
   const [meas, setMeas] = useState(false);
   const mesh = v.files.find((f) => f.role === "mesh");
-  const pic = v.kind === "texture_set" ? undefined
+  const pic = ["texture_set", "rig", "animation"].includes(v.kind) ? undefined
     : v.files.find((f) => f.role === "picture") || v.files.find((f) => f.role === "uv_preview") || v.files.find((f) => f.role === "preview");
   const views = v.files.filter((f) => f.role.startsWith("view_"));
   const glb = mesh && /\.(glb|gltf)$/i.test(mesh.name);
@@ -235,6 +271,7 @@ function VersionCard({ v, waiting, compare, onCompare, onAction, onPartsEdit, te
         <div className="min-w-0 flex-1 text-[12px] text-mute">{v.summary || "No summary yet."}</div>
       </div>
       {v.kind === "texture_set" && <TexturePanel v={v} edit={texEdit} onEdit={onTextureEdit ? (b) => onTextureEdit(v.id, b) : undefined} />}
+      {(v.kind === "rig" || v.kind === "animation") && <RigAnimPanel v={v} />}
       {v.kind === "parts" && onPartsEdit ? <PartsPanel v={v} onEdit={(ops) => onPartsEdit(v.id, ops)} /> : <>
       {mesh && (glb
         ? <button className="btn mt-2 !py-1 text-[11.5px]" onClick={() => setShow3d(!show3d)}><Layers size={12} /> {show3d ? "Hide 3D view" : "Inspect in 3D"}</button>
@@ -356,6 +393,103 @@ function RepairControls({ pid, refresh, busy, canRun, onRun }: { pid: string; re
           <span className="text-[11px] text-faint">The input is never changed. A result that measures worse is not used.</span>
         </div>
       )}
+    </div>
+  );
+}
+
+const TRIPO_PRESETS = ["idle", "walk", "run", "jump", "turn", "slash", "shoot", "hurt", "fall", "climb", "dive"];
+
+function RigControls({ d, prov, canRun, busy, onRun }: { d: PDetail; prov: string; canRun: boolean; busy: boolean;
+  onRun: (settings: Record<string, unknown>) => void }) {
+  const [check, setCheck] = useState<PRigCheck | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [err, setErr] = useState("");
+  const [force, setForce] = useState(false);
+  const [spec, setSpec] = useState("mixamo");
+  const [m2m, setM2m] = useState<{ character: string; url: string } | null>(d.project.state?.pipeline_m2m || null);
+  const [m2mVer, setM2mVer] = useState("current");
+  const doCheck = async () => {
+    setChecking(true); setErr("");
+    try { setCheck(await pipeline.rigCheck(d.project.id)); } catch (e: any) { setErr(e.message); } finally { setChecking(false); }
+  };
+  const send = async () => {
+    setErr("");
+    try { const r = await pipeline.mesh2motion(d.project.id); setM2m(r); window.open(r.url, "_blank"); } catch (e: any) { setErr(e.message); }
+  };
+  return (
+    <div className="mt-3 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        <button className="btn !py-1.5 text-xs" disabled={checking} onClick={doCheck} title="Measures whether the current mesh can get an automatic humanoid rig">
+          {checking ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />} Check rig</button>
+        {prov === "blender_autorig" && <>
+          <label className="flex items-center gap-1 text-mute" title="Rig even when the check found warnings (joints are still placed only where they were found)">
+            <input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} /> rig despite warnings</label>
+          <button className="btn btn-gold !px-5 !py-2 text-sm tracking-wide" disabled={!canRun} onClick={() => onRun({ force })}><Sparkles size={15} /> RIG AUTOMATICALLY</button>
+        </>}
+        {prov === "mesh2motion_import" && <>
+          <button className="btn !py-1.5 text-xs" disabled={busy} onClick={send}>Send to Mesh2Motion</button>
+          {m2m && <a className="text-gold hover:underline" href={m2m.url} target="_blank" rel="noreferrer">open character {m2m.character}</a>}
+          <label className="text-mute">version <input className="field ml-1 inline !w-20 !py-0.5" value={m2mVer} onChange={(e) => setM2mVer(e.target.value)} /></label>
+          <button className="btn btn-gold !py-1.5 text-xs" disabled={!canRun || !m2m} onClick={() => onRun({ character: m2m!.character, version: m2mVer })}>Import the Mesh2Motion rig</button>
+        </>}
+        {prov === "tripo_rig" && <>
+          <select className="field !w-auto !py-1 text-xs" value={spec} onChange={(e) => setSpec(e.target.value)}>
+            {["mixamo", "unity", "unreal", "actorcore", "vrm", "tripo"].map((s) => <option key={s} value={s}>bone names: {s}</option>)}</select>
+          <button className="btn btn-gold !py-1.5 text-xs" disabled={!canRun} onClick={() => onRun({ spec })}>Rig with Tripo</button>
+        </>}
+      </div>
+      {check && (
+        <div className={`mt-2 rounded-lg border p-2 ${check.riggable ? "border-ok/40" : "border-warn/50"}`}>
+          <div className={check.riggable ? "text-ok" : "text-warn"}>{check.riggable ? "Can be rigged automatically" : "Not riggable automatically"}: {check.type}, {check.pose}, symmetry {check.symmetry}, facing {check.facing}, {check.height_m} m tall
+            <span className="text-faint"> ({check.version.kind} v{check.version.number})</span></div>
+          {check.reasons.map((r, i) => <div key={i} className="text-bad">{r}</div>)}
+          {check.warnings.map((r, i) => <div key={i} className="text-warn">{r}</div>)}
+        </div>)}
+      {err && <div className="mt-1 text-bad">{err}</div>}
+      <div className="mt-1 text-[11px] text-faint">The rig is made on the approved mesh (textured when a current texture set exists) and never changes it. It passes only after the 6-pose joint deformation test. Mesh2Motion: rig by hand in the Anim Studio, export, then import here.</div>
+    </div>
+  );
+}
+
+function MotionControls({ prov, canRun, onRun }: { prov: string; canRun: boolean; onRun: (settings: Record<string, unknown>) => void }) {
+  const [prompt, setPrompt] = useState("");
+  const [dur, setDur] = useState<number | "">("");
+  const [inPlace, setInPlace] = useState(true);
+  const [loop, setLoop] = useState(false);
+  const [seed, setSeed] = useState<number | "">("");
+  const [chars, setChars] = useState<{ id: string; name: string }[]>([]);
+  const [cid, setCid] = useState("");
+  const [motions, setMotions] = useState<{ id: string; name: string; source: string }[]>([]);
+  const [mid, setMid] = useState("");
+  const [presets, setPresets] = useState<string[]>(["walk"]);
+  useEffect(() => { if (prov === "studio_motion") pipeline.characters().then((r) => setChars(r.characters)).catch(() => setChars([])); }, [prov]);
+  useEffect(() => { if (cid) pipeline.character(cid).then((c) => { setMotions(c.motions || []); setMid(""); }).catch(() => setMotions([])); }, [cid]);
+  return (
+    <div className="mt-3 text-xs">
+      {prov === "momask_motion" && <div className="flex flex-wrap items-center gap-2">
+        <input className="field !w-80 !py-1 text-xs" placeholder="e.g. a person walks forward and waves" value={prompt} onChange={(e) => setPrompt(e.target.value)} />
+        <label className="text-mute">seconds <input type="number" min={1} max={9.8} step={0.5} className="field ml-1 inline !w-16 !py-0.5" placeholder="auto" value={dur} onChange={(e) => setDur(e.target.value ? +e.target.value : "")} /></label>
+        <label className="flex items-center gap-1 text-mute"><input type="checkbox" checked={inPlace} onChange={(e) => setInPlace(e.target.checked)} /> in place</label>
+        <label className="flex items-center gap-1 text-mute"><input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} /> loop</label>
+        <label className="text-mute">seed <input type="number" className="field ml-1 inline !w-20 !py-0.5" placeholder="random" value={seed} onChange={(e) => setSeed(e.target.value ? +e.target.value : "")} /></label>
+        <button className="btn btn-gold !px-5 !py-2 text-sm tracking-wide" disabled={!canRun || !prompt.trim()}
+          onClick={() => onRun({ prompt: prompt.trim(), in_place: inPlace, loop, ...(dur ? { duration_s: dur } : {}), ...(seed ? { seed } : {}) })}><Sparkles size={15} /> GENERATE MOTION</button>
+      </div>}
+      {prov === "studio_motion" && <div className="flex flex-wrap items-center gap-2">
+        <select className="field !w-auto !py-1 text-xs" value={cid} onChange={(e) => setCid(e.target.value)}>
+          <option value="">Anim Studio character…</option>{chars.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>
+        <select className="field !w-auto !py-1 text-xs" value={mid} onChange={(e) => setMid(e.target.value)} disabled={!cid}>
+          <option value="">motion…</option>{motions.map((m) => <option key={m.id} value={m.id}>{m.name} ({m.source})</option>)}</select>
+        <label className="flex items-center gap-1 text-mute"><input type="checkbox" checked={inPlace} onChange={(e) => setInPlace(e.target.checked)} /> in place</label>
+        <button className="btn btn-gold !py-1.5 text-xs" disabled={!canRun || !cid || !mid} onClick={() => onRun({ character: cid, motion: mid, root_xy: inPlace ? "in_place" : "track_from_start" })}>Apply motion</button>
+      </div>}
+      {prov === "tripo_retarget" && <div className="flex flex-wrap items-center gap-2">
+        {TRIPO_PRESETS.map((p) => <label key={p} className="flex items-center gap-1 text-mute"><input type="checkbox" checked={presets.includes(p)}
+          onChange={() => setPresets((x) => (x.includes(p) ? x.filter((y) => y !== p) : [...x, p].slice(-5)))} /> {p}</label>)}
+        <label className="flex items-center gap-1 text-mute"><input type="checkbox" checked={inPlace} onChange={(e) => setInPlace(e.target.checked)} /> in place</label>
+        <button className="btn btn-gold !py-1.5 text-xs" disabled={!canRun || !presets.length} onClick={() => onRun({ animations: presets.map((p) => `preset:${p}`), in_place: inPlace })}>Animate with Tripo</button>
+      </div>}
+      <div className="mt-1 text-[11px] text-faint">The motion is retargeted onto the approved rig and measured over its frames (skin tearing or collapse, sinking into the floor). Every clip is a new version.</div>
     </div>
   );
 }
@@ -497,7 +631,9 @@ function StageRow({ s, d, busy, onRun, onRetry, onVersion, onPartsEdit, onTextur
               <span className="text-[11px] text-faint">One shared layout for every part; measured for overlap, stretch and coverage. The geometry is checked to stay unchanged.</span>
             </div>
           )}
-          {!["reference", "hd_mesh", "prod_mesh", "texture", "repair", "segment", "retopo", "uv"].includes(s.stage) && (
+          {s.stage === "rig" && <RigControls d={d} prov={prov} canRun={!!canRun} busy={busy} onRun={(settings) => onRun("rig", { provider: prov, settings })} />}
+          {s.stage === "animation" && <MotionControls prov={prov} canRun={!!canRun} onRun={(settings) => onRun("animation", { provider: prov, settings })} />}
+          {!["reference", "hd_mesh", "prod_mesh", "texture", "repair", "segment", "retopo", "uv", "rig", "animation"].includes(s.stage) && (
             <button className="btn btn-gold mt-3 !py-1.5 text-xs" disabled={!canRun} onClick={() => onRun(s.stage, { provider: prov })}>
               {s.stage === "inspect" ? "Inspect newest mesh" : `Run ${s.title}`}</button>
           )}

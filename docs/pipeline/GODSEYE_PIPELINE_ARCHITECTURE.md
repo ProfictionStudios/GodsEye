@@ -357,6 +357,77 @@ Correction to §1 and earlier handoffs: **Hunyuan3D 2.1 PBR paint is not install
 - Each texture version shows its maps and four renders.
 - Clicking a render opens the region editor: drag a box, type what to change, "Edit region as a new version".
 
+## 3.13 What Batch 8 added (23 Nov 2026)
+
+**Rule:** a rig counts as passed only after measured joint deformation. Rig versions are tied to the geometry version (a new mesh makes them stale, and their animations with them). Rigging never changes the mesh.
+
+**Rig check** (`POST /api/pipeline/projects/{pid}/rig-check`; `anim/blender_autorig.py` mode `rigcheck`; measures only). Landmarks come from the front silhouette (the pipeline's front is the view from −Y), rasterised at height/240:
+- Legs: the middle column stays empty from the floor to the crotch.
+- Arms: traced from each hand tip inward, column by column, until the armpit. The armpit is where the arm's lower edge drops onto the torso over three columns, or the column becomes the whole torso. The search starts only 15% of the height from the tip, so a thumb below thin fingers is not taken for an armpit.
+- Neck: the narrowest middle row above the shoulders.
+- Pose: T, A or arms down, from the shoulder→hand angle.
+- Also measured: left-right symmetry (silhouette against its mirror) and facing (which way the toes point).
+- Not riggable automatically: no two legs, or no two arms held away from the body, or arms more than 62° below horizontal.
+
+**Rig providers:**
+- **`blender_autorig`** (local, default, `pipeline_task` job):
+  - A 22-bone skeleton with Mixamo names (Hips, Spine, Spine1, Spine2, Neck, Head, Shoulder/Arm/ForeArm/Hand, UpLeg/Leg/Foot/ToeBase), fitted to the landmarks. On a symmetric body (≥ 0.85) the shoulders are mirrored from the side whose armpit was found nearer the hand.
+  - Bone-heat weights. Vertices that bone heat leaves empty get nearest-bone weights (3 nearest bones, 1/d⁴); that share is reported.
+  - At most 4 influences, normalised.
+  - The rest pose is compared with the input mesh vertex by vertex.
+  - The textured model is rigged when a current texture set was made for this geometry.
+- **`mesh2motion_import`**: rig by hand.
+  1. `POST /api/pipeline/projects/{pid}/mesh2motion` makes an Anim Studio character from the current model and returns the Mesh2Motion page.
+  2. This provider takes the character's rigged version back.
+  3. It checks that the mesh is the same (triangles and size within 1%).
+- **`tripo_rig`** (optional, cloud):
+  - `POST /v3/animations/rig-check` on the uploaded model, then `POST /v3/animations/rig` with `model` v3.0-20260909, rig-check's `rig_type` and `spec` = mixamo.
+  - The rig task is checkpointed. The result gets the same mesh comparison and deformation test.
+- **Not in the pipeline:** T-/A-pose conversion. It bakes a new rest shape into the mesh, which would change the approved geometry; it stays in the Anim Studio.
+
+**Rig test** (mode `rigtest`):
+- The Anim Studio's analysis and its 6-pose deformation test: arm raise, elbow, knee, leg raise, spine twist, head turn. Each pose checks tearing, collapse, unweighted vertices that move, and weights far from their bone; the volume change per pose is now measured too.
+- A front picture of every pose, a pose sheet with each verdict, and the skeleton drawn over the rest pose (`pipeline/rigviz.py`).
+
+**Rig checks** (`validators.rig_checks`):
+- Gates:
+  - mesh unchanged (auto) or the same mesh (imported);
+  - at least 5 poses run and every one passed;
+  - skin on every vertex;
+  - no vertex over 4 influences;
+  - weights normalised;
+  - the bones a retarget needs recognised (`rig_names.REQUIRED`).
+- Reported: largest volume change, bone count, rest pose, nearest-bone share.
+
+**Animation providers** (`pipeline_task` jobs):
+- **`momask_motion`**:
+  - MoMask makes the motion from the prompt (with style, duration, seed, guidance and temperature).
+  - God's Eye post-processes it: speed, intensity, loop, in place.
+  - `motion.prepare_track` cleans it; this is the Anim Studio's cleaning, moved out of `apply_motion` so both use it.
+  - It is retargeted onto the approved rig by `anim/blender_mocap.py` `apply`, with the root in place or following the track, and the feet locked to the floor.
+- **`studio_motion`**: a motion saved in the Anim Studio (one-camera or multi-camera mocap, or Prompt to motion), prepared and retargeted the same way.
+- **`tripo_retarget`** (optional, cloud): up to 5 presets through `POST /v3/animations/retarget`. Tripo only accepts its own rig task as input, so this needs a `tripo_rig` rig.
+
+**Animation check** (mode `animcheck`):
+- Samples up to 36 frames of the clip and measures, at the worst sampled frame:
+  - edges stretched over 2× or squashed under 0.35×;
+  - the lowest point against the rest floor;
+  - the highest lowest point (feet off the floor).
+- Also measures root travel and how many bones move.
+- Six frames are rendered from a three-quarter view (40°) into a motion sheet.
+
+**Animation checks** (`validators.animation_checks`):
+- Gates: same mesh as the rig; at least 2 frames; at least 3 bones move; stretched ≤ 0.2% and squashed ≤ 0.4% of edges at the worst frame; at most 2% of the height below the floor.
+- Reported: length, root travel, feet off the floor.
+
+**Fixed:** the pipeline's inspection (`inspect_mesh.py`) counted the 80-triangle "Icosphere" bone shape that Blender's glTF importer adds to every skinned file. A rigged copy measured 80 triangles more than its mesh.
+
+**UI:**
+- Rig: "Check rig" with its verdict, RIG AUTOMATICALLY, Send to Mesh2Motion / Import, or Rig with Tripo.
+- Each rig version shows the skeleton picture, the pose sheet and a table of measures per pose.
+- Animation: a prompt with seconds, in place, loop and seed, then GENERATE MOTION; or an Anim Studio motion; or Tripo presets.
+- Each animation version shows its frames. The 3D viewer now plays a GLB's first clip.
+
 ## 4. Batches
 
 | Batch | Delivers | Done when (tests) |

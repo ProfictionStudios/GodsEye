@@ -29,7 +29,9 @@ export type PRun = {
   job?: { id: string; status: string; progress: number; message: string; stage: number; stages: string[] } | null;
 };
 export type PProvider = { key: string; stage: string; title: string; local: boolean; available: boolean; reason: string; editor?: boolean };
-export type PTextureEdit = { view: string; box: [number, number, number, number]; prompt: string; feather?: number };
+export type PRigCheck = { riggable: boolean; type: string; pose: string; reasons: string[]; warnings: string[]; symmetry: number; facing: string;
+  legs_apart: boolean; height_m: number; version: { id: string; kind: string; number: number } };
+export type PTextureEdit ={ view: string; box: [number, number, number, number]; prompt: string; feather?: number };
 export type PStage = {
   stage: string; title: string; required: boolean; description: string; makes: string | null; needs: string[]; takes: string[];
   latest_run: PRun | null; runs: Pick<PRun, "id" | "state" | "label" | "attempt" | "provider" | "created" | "error" | "outputs">[];
@@ -65,6 +67,10 @@ export const pipeline = {
   repairPlan: (pid: string) => j<PRepairPlan>(`/api/pipeline/projects/${pid}/repair-plan`),
   partsEdit: (vid: string, ops: Record<string, unknown>[]) => post<PRun>(`/api/pipeline/versions/${vid}/parts-edit`, { ops }),
   textureEdit: (vid: string, b: PTextureEdit) => post<PRun>(`/api/pipeline/versions/${vid}/texture-edit`, b),
+  rigCheck: (pid: string) => post<PRigCheck>(`/api/pipeline/projects/${pid}/rig-check`),
+  mesh2motion: (pid: string) => post<{ character: string; version: string; url: string }>(`/api/pipeline/projects/${pid}/mesh2motion`),
+  characters: () => j<{ characters: { id: string; name: string }[] }>("/api/characters"),
+  character: (cid: string) => j<{ id: string; name: string; motions: { id: string; name: string; source: string }[] }>(`/api/characters/${cid}`),
   tripo: () => j<PTripo>("/api/pipeline/tripo"),
   setTripo: (b: { enabled?: boolean; key?: string; remove_key?: boolean }) => post<PTripo>("/api/pipeline/tripo", b),
   file: (vid: string, role: string) => `/api/pipeline/versions/${vid}/file/${role}`,

@@ -219,4 +219,65 @@ async def texture_task(j: dict, mesh: Path, body: dict, prompt: str, picture: Pa
                                         "request": j["params"].get("tripo_request")}}
 
 
+def _checkpoint(j: dict, task: str, what: str, request: dict):
+    j["params"]["tripo_task"] = task
+    j["params"]["tripo_request"] = request
+    db.save_job(j)                                           # a retry polls this task instead of paying again
+    jobs.log_line(j, f"Tripo {what} task {task} created")
+
+
+async def rig_task(j: dict, mesh: Path, opts: dict, out: Path, resume: str | None = None) -> dict:
+    """Rig an uploaded mesh with Tripo (docs read 23 Nov 2026): POST /v3/animations/rig-check {"input": file_token} -> output.riggable,
+    output.rig_type (free in the docs' example); then POST /v3/animations/rig {"input", "model", "rig_type", "spec", "out_format": "glb"}
+    -> output.model_url. Only the rig task is checkpointed (rig-check costs nothing). opts: model, spec, rig_type (default: rig-check's)."""
+    out.mkdir(parents=True, exist_ok=True)
+    check = None
+    async with _client() as c:
+        task = resume
+        if not task:
+            await jobs.emit(j, progress=0.03, message="Uploading the model to Tripo (remote processing, uses Tripo credits)")
+            with open(mesh, "rb") as f:
+                tok = (await _call(c, "POST", "/files", files={"file": (Path(mesh).name, f, "model/gltf-binary")}))["file_token"]
+            ct = (await _call(c, "POST", "/animations/rig-check", json={"input": tok}))["task_id"]
+            check = (await _poll(c, j, ct, 0.05, 0.2)).get("output") or {}
+            if not check.get("riggable"):
+                raise TripoError(f"Tripo's rig check says this model cannot be rigged (rig type {check.get('rig_type')})")
+            req = {"input": tok, "model": opts.get("model") or "v3.0-20260909", "rig_type": opts.get("rig_type") or check.get("rig_type") or "biped",
+                   "out_format": "glb"}
+            if req["rig_type"] == "biped":
+                req["spec"] = opts.get("spec") or "mixamo"
+            task = (await _call(c, "POST", "/animations/rig", json=req))["task_id"]
+            _checkpoint(j, task, "rig", {k: v for k, v in req.items() if k != "input"} | {"rig_check": check, "rig_check_task": ct})
+        else:
+            jobs.log_line(j, f"Continuing Tripo rig task {task} (no new request, no new credits)")
+        d = await _poll(c, j, task, 0.25, 0.7)
+    url = (d.get("output") or {}).get("model_url")
+    if not url:
+        raise TripoError(f"Tripo rig task {task} succeeded but returned no model_url")
+    got = await _download(url, out / "tripo_rigged", ".glb")
+    req = j["params"].get("tripo_request") or {}
+    return {"mesh": str(got), "tripo": {"task_id": task, "model": req.get("model"), "rig_type": req.get("rig_type"), "spec": req.get("spec"),
+                                        "rig_check": req.get("rig_check"), "credits_consumed": d.get("credits_consumed")}}
+
+
+async def retarget_task(j: dict, rig_task_id: str, body: dict, out: Path, resume: str | None = None) -> dict:
+    """Tripo animation presets onto a Tripo rig task: POST /v3/animations/retarget {"input": rig task id, "animations": [<= 5 presets],
+    "out_format", "animate_in_place"} -> output.model_url (docs read 23 Nov 2026; only a Tripo rig task is accepted as input)."""
+    out.mkdir(parents=True, exist_ok=True)
+    async with _client() as c:
+        task = resume
+        if not task:
+            await jobs.emit(j, progress=0.05, message=f"Tripo retarget: {', '.join(body.get('animations') or [])} (uses Tripo credits)")
+            req = {"input": rig_task_id, **body}
+            task = (await _call(c, "POST", "/animations/retarget", json=req))["task_id"]
+            _checkpoint(j, task, "retarget", req)
+        d = await _poll(c, j, task, 0.1, 0.7)
+    url = (d.get("output") or {}).get("model_url")
+    if not url:
+        raise TripoError(f"Tripo retarget task {task} succeeded but returned no model_url")
+    got = await _download(url, out / "tripo_animated", ".glb")
+    return {"mesh": str(got), "tripo": {"task_id": task, "rig_task": rig_task_id, "animations": body.get("animations"),
+                                        "credits_consumed": d.get("credits_consumed")}}
+
+
 jobs.EXTRA_RUNNERS["tripo3d"] = run_job

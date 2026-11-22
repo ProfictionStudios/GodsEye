@@ -973,6 +973,336 @@ class TripoTexture(JobProvider):
                                + ("unchanged." if r.get("geometry_and_uvs_unchanged") else "CHANGED."))]
 
 
+# ------------------------------------------------------------------ rig and animation (Batch 8): a rig counts only after measured deformation
+def _anim_blender(mode: str, path, extra: list, timeout: int = 1800, script: str = "blender_autorig.py") -> dict:
+    from ..anim import characters as CH
+    return CH.run_blender(mode, Path(path), timeout=timeout, extra=[str(x) for x in extra], script=script)
+
+
+def _rig_source(ctx: RunContext) -> tuple[dict, dict | None]:
+    """The approved geometry, and the current texture set made for it (rigging the textured model keeps its materials)."""
+    geo = next(v for v in ctx.inputs if v["group"] == "geometry")
+    tex = store.current(ctx.project["id"], "texture")
+    if tex and not tex["stale"] and geo["id"] in (tex.get("inputs") or []) and store.file_path(tex, "mesh"):
+        return geo, tex
+    return geo, None
+
+
+async def _same_mesh(a_path, b_path, a_id: str | None = None) -> dict:
+    """Two files hold the same mesh: triangle count and size (an imported rig must be the approved geometry, not another mesh)."""
+    a = (validators.last_report(a_id) if a_id else None) or await validators.inspect(a_path)
+    b = await validators.inspect(b_path)
+    da, db = a.get("dimensions_m") or [0, 0, 0], b.get("dimensions_m") or [0, 0, 0]
+    size = max((abs(x - y) / max(abs(x), 1e-9) for x, y in zip(da, db)), default=1.0)
+    same = a.get("game_triangles") == b.get("game_triangles") and size <= 0.01
+    return {"same": bool(same), "triangles": [a.get("game_triangles"), b.get("game_triangles")], "size_change": round(size, 5),
+            "dimensions_m": [da, db]}
+
+
+async def _rig_test(rigged: Path, d: Path) -> tuple[dict, list[dict]]:
+    """The rig's analysis and the 6-pose deformation test (blender_rig.py), with the skeleton picture and the pose sheet."""
+    import asyncio
+
+    from ..anim import rig_names
+    from . import rigviz
+    rt = await asyncio.to_thread(_anim_blender, "rigtest", rigged, [d])
+    if not rt.get("ok"):
+        raise RuntimeError(f"the rig test did not run: {rt.get('error') or 'no result'}")
+    sk = rigviz.skeleton_picture(d / rt["pictures"]["rest"], rt["camera"], rt["bones"], d / "skeleton.png")
+    sheet = rigviz.pose_sheet(d, rt["pictures"], rt["deformation"], d / "poses.png")
+    names = [b["name"] for b in rt["bones"]]
+    roles = rig_names.auto_map(names)
+    rep = {"analysis": rt["analysis"], "deformation": rt["deformation"], "bones": len(names), "deform_bones": sum(1 for b in rt["bones"] if b["deform"]),
+           "roles": roles, "missing_roles": [r for r in rig_names.REQUIRED if not roles.get(r)], "bone_names": names[:200]}
+    return rep, [{"src": str(sk), "role": "preview", "name": "skeleton.png"}, {"src": str(sheet), "role": "rig_poses", "name": "poses.png"}]
+
+
+def _rig_summary(what: str, rig: dict) -> str:
+    dfm = rig.get("deformation") or {}
+    sk = (rig.get("analysis") or {}).get("skin") or {}
+    pose = ((rig.get("analysis") or {}).get("pose") or {}).get("type")
+    return (f"{what}: {rig.get('bones')} bones ({pose or 'pose unknown'}), skin on {sk.get('coverage', 0):.1%} of the vertices, "
+            f"{sk.get('more_than_4_influences', 0)} vertices over 4 influences; deformation test {dfm.get('passed', 0)}/{dfm.get('ran', 0)} poses "
+            "passed" + ("" if not rig.get("missing_roles") else f"; bones not recognised for {', '.join(rig['missing_roles'])}")
+            + ("; the mesh is unchanged" if rig.get("geometry_unchanged") else "; the MESH DIFFERS from the approved geometry") + "."
+            + (" " + "; ".join(rig.get("warnings") or []) if rig.get("warnings") else ""))
+
+
+class LocalAutoRig(JobProvider):
+    """Automatic humanoid rig, local (anim/blender_autorig.py): a rig check from the front silhouette (legs apart, arms out in a T- or
+    A-pose, neck, facing), a 22-bone Mixamo-named skeleton fitted to those landmarks, bone-heat weights (nearest-bone weights where heat
+    leaves vertices empty), at most 4 influences, normalised. The mesh is not changed (rest positions compared). Then the 6-pose
+    deformation test. settings: force (rig even when the check has warnings it cannot place joints around)."""
+    key, stage, title = "blender_autorig", "rig", "3D Engine automatic humanoid rig (silhouette landmarks, bone-heat weights)"
+
+    def available(self) -> dict:
+        from ..services import find_blender
+        return {"ok": bool(find_blender()), "reason": "" if find_blender() else "3D Engine (Blender) is not installed"}
+
+    async def work(self, ctx: RunContext, job: dict) -> list[Output]:
+        import asyncio
+        import json as _json
+
+        from .. import config as C, jobs
+        geo, tex = _rig_source(ctx)
+        src_v = tex or geo
+        d = C.CACHE_DIR / "pipeline" / job["id"]
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "cfg.json").write_text(_json.dumps({"force": bool(ctx.settings.get("force")), "replace_rig": True}), encoding="utf-8")
+        await jobs.emit(job, progress=0.1, message=f"Rig check and automatic rig of {src_v['kind']} v{src_v['number']}")
+        r = await asyncio.to_thread(_anim_blender, "autorig", store.file_path(src_v, "mesh"), [d / "rigged.glb", d / "cfg.json"])
+        if not r.get("ok"):
+            raise RuntimeError(r.get("error") or "the automatic rig failed")
+        await jobs.emit(job, progress=0.6, message="Testing joint deformation (6 poses)")
+        rep, files = await _rig_test(d / "rigged.glb", d / "test")
+        rig = {**rep, "method": "automatic (silhouette landmarks + bone heat)", "rig_check": r.get("rig_check"), "weights": r.get("weights"),
+               "geometry_unchanged": bool(r.get("geometry_unchanged")), "rest_deviation_m": r.get("rest_deviation_m"), "joints": r.get("joints"),
+               "warnings": r.get("warnings") or []}
+        return [Output("rig", [{"src": str(d / "rigged.glb"), "role": "mesh", "name": "rigged.glb"}] + files,
+                       model="3D Engine auto rig (bone heat)", settings={"rig": rig, "geometry": geo["id"], "texture_set": tex["id"] if tex else None},
+                       parent_id=geo["id"], summary=_rig_summary(f"Automatic rig of {src_v['kind']} v{src_v['number']}", rig))]
+
+
+class Mesh2MotionRig(JobProvider):
+    """A rig made by hand in Mesh2Motion (the Anim Studio): the pipeline sends the approved model to a Mesh2Motion character
+    (POST /api/pipeline/projects/{pid}/mesh2motion); this takes that character's rigged version back, checks that it is the same mesh
+    (triangles and size) and runs the same deformation test. settings: character, version (current or a number)."""
+    key, stage, title = "mesh2motion_import", "rig", "Rig made by hand in Mesh2Motion (Anim Studio), imported and tested"
+
+    def available(self) -> dict:
+        from ..services import find_blender
+        return {"ok": bool(find_blender()), "reason": "" if find_blender() else "3D Engine (Blender) is not installed"}
+
+    async def work(self, ctx: RunContext, job: dict) -> list[Output]:
+        import shutil
+
+        from .. import config as C, jobs
+        from ..anim import characters as CH
+        geo, tex = _rig_source(ctx)
+        cid = ctx.settings.get("character") or ((ctx.project.get("state") or {}).get("pipeline_m2m") or {}).get("character")
+        if not cid:
+            raise ValueError("no Mesh2Motion character: send the model to Mesh2Motion first, rig it there, then import")
+        which = str(ctx.settings.get("version") or "current")
+        f = CH.file_of(cid, which)
+        if f.suffix.lower() not in (".glb", ".gltf"):
+            raise ValueError(f"the Mesh2Motion version is {f.suffix}: export it as GLB")
+        d = C.CACHE_DIR / "pipeline" / job["id"]
+        d.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(f, d / "rigged.glb")
+        await jobs.emit(job, progress=0.2, message=f"Testing the Mesh2Motion rig (character {cid}, version {which})")
+        rep, files = await _rig_test(d / "rigged.glb", d / "test")
+        same = await _same_mesh(store.file_path(tex or geo, "mesh"), d / "rigged.glb", (tex or geo)["id"])
+        rig = {**rep, "method": "Mesh2Motion (by hand)", "character": cid, "character_version": which, "geometry_match": same,
+               "geometry_unchanged": same["same"]}
+        return [Output("rig", [{"src": str(d / "rigged.glb"), "role": "mesh", "name": "rigged.glb"}] + files, model="Mesh2Motion",
+                       settings={"rig": rig, "geometry": geo["id"], "texture_set": tex["id"] if tex else None}, parent_id=geo["id"],
+                       summary=_rig_summary(f"Mesh2Motion rig (character {cid}, version {which})", rig))]
+
+
+class TripoRig(JobProvider):
+    """Optional cloud rig (Tripo POST /v3/animations/rig-check, then /v3/animations/rig with model v3.0-20260909 and Mixamo bone names;
+    docs read 23 Nov 2026). The approved model is uploaded; the rigged model is checked to be the same mesh and gets the same deformation
+    test. settings: rig_type (default: what rig-check says), spec (mixamo | tripo | unity | unreal | actorcore | vrm)."""
+    local = False
+    key, stage, title = "tripo_rig", "rig", "Tripo auto rig v3.0 (cloud, uses Tripo credits)"
+    MODEL = "v3.0-20260909"
+
+    def available(self) -> dict:
+        from . import tripo
+        s = tripo.status()
+        return {"ok": s["available"], "reason": s["reason"]}
+
+    async def work(self, ctx: RunContext, job: dict) -> list[Output]:
+        from .. import config as C, db
+        from . import tripo
+        geo, tex = _rig_source(ctx)
+        src_v = tex or geo
+        d = C.CACHE_DIR / "pipeline" / job["id"]
+        d.mkdir(parents=True, exist_ok=True)
+        old = db.get_job(ctx.settings["_retry_job"]) if ctx.settings.get("_retry_job") else None
+        resume = ((old or {}).get("params") or {}).get("tripo_task")
+        got = await tripo.rig_task(job, store.file_path(src_v, "mesh"), {"model": self.MODEL, "spec": ctx.settings.get("spec") or "mixamo",
+                                                                         "rig_type": ctx.settings.get("rig_type")}, d, resume)
+        rep, files = await _rig_test(Path(got["mesh"]), d / "test")
+        same = await _same_mesh(store.file_path(src_v, "mesh"), got["mesh"], src_v["id"])
+        rig = {**rep, "method": f"Tripo {self.MODEL}", "geometry_match": same, "geometry_unchanged": same["same"], "tripo": got["tripo"]}
+        return [Output("rig", [{"src": got["mesh"], "role": "mesh", "name": "rigged.glb"}] + files, model=f"Tripo rig {self.MODEL}",
+                       settings={"rig": rig, "geometry": geo["id"], "texture_set": tex["id"] if tex else None, "tripo": got["tripo"]},
+                       parent_id=geo["id"],
+                       summary=_rig_summary(f"Tripo rig (task {got['tripo']['task_id']}, {got['tripo'].get('credits_consumed')} credits, "
+                                            f"rig type {got['tripo'].get('rig_type')})", rig))]
+
+
+async def _anim_test(animated: Path, rig_v: dict, d: Path) -> tuple[dict, list[dict]]:
+    import asyncio
+    import json as _json
+
+    from . import rigviz
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "cfg.json").write_text(_json.dumps({}), encoding="utf-8")
+    ac = await asyncio.to_thread(_anim_blender, "animcheck", animated, [d, d / "cfg.json"])
+    if not ac.get("ok"):
+        raise RuntimeError(f"the animation check did not run: {ac.get('error') or 'no result'}")
+    sheet = rigviz.frame_sheet(d, ac["pictures"], d / "motion.png")
+    same = await _same_mesh(store.file_path(rig_v, "mesh"), animated)
+    return {**ac, "same_mesh_as_rig": same}, [{"src": str(sheet), "role": "preview", "name": "motion.png"}]
+
+
+async def _bake_track(rig_v: dict, track: dict, opts: dict, d: Path) -> dict:
+    import asyncio
+    import json as _json
+    (d / "track.json").write_text(_json.dumps(track), encoding="utf-8")
+    (d / "opts.json").write_text(_json.dumps(opts), encoding="utf-8")
+    r = await asyncio.to_thread(_anim_blender, "apply", store.file_path(rig_v, "mesh"), [d / "track.json", d / "animated.glb", d / "opts.json"],
+                                1800, "blender_mocap.py")
+    if not r.get("ok") or not (d / "animated.glb").is_file():
+        raise RuntimeError(f"retargeting onto the rig failed: {r.get('error') or 'no result'}")
+    return r
+
+
+def _anim_summary(what: str, a: dict, rt: dict | None = None) -> str:
+    w = (rt or {}).get("warnings") or []
+    if isinstance(w, dict):                       # the retarget reports counts, e.g. {"frames_without_torso": 0}: only the non-zero ones
+        w = [f"{k.replace('_', ' ')}: {v}" for k, v in w.items() if v]
+    return (f"{what}: {a.get('frames')} frames at {a.get('fps')} fps ({a.get('seconds')} s), {a.get('moving_bones')} of {a.get('bones')} bones "
+            f"move; skin stretched > 2x on at most {a.get('stretched_share_max', 0):.2%} of edges, squashed on {a.get('squashed_share_max', 0):.2%}; "
+            f"{a.get('below_floor_m', 0) * 100:.1f} cm below the floor at worst; root travel {a.get('root_travel_m', 0):.2f} m."
+            + (" Retarget: " + "; ".join(str(x) for x in w) + "." if w else ""))
+
+
+class MoMaskMotion(JobProvider):
+    """Text to motion, local: MoMask (HumanML3D, the Anim Studio's install) makes a 22-joint motion from the prompt; God's Eye
+    post-processes it (speed, intensity, loop, in place), cleans it and retargets it onto the approved rig in Blender
+    (anim/blender_mocap.py). Then the clip is measured over its frames. settings: prompt, style, duration_s (0 = MoMask decides, at most
+    9.8 s), seed, in_place (default on), loop, speed, intensity, guidance, temperature."""
+    key, stage, title = "momask_motion", "animation", "MoMask text-to-motion (local), retargeted onto the approved rig"
+
+    def available(self) -> dict:
+        from ..anim import momask
+        from ..services import find_blender
+        if not find_blender():
+            return {"ok": False, "reason": "3D Engine (Blender) is not installed"}
+        s = momask.status()
+        return {"ok": bool(s.get("installed")), "reason": "" if s.get("installed") else "MoMask is not installed (Settings > Dependencies)"}
+
+    async def work(self, ctx: RunContext, job: dict) -> list[Output]:
+        import asyncio
+        import random
+
+        from .. import config as C, jobs
+        from ..anim import momask, motion as M
+        rig = next(v for v in ctx.inputs if v["group"] == "rig")
+        p = ctx.settings
+        text = momask.prompt_text(p.get("prompt", ""), p.get("style", ""))
+        if not text:
+            raise ValueError("write what the motion should be")
+        d = C.CACHE_DIR / "pipeline" / job["id"]
+        d.mkdir(parents=True, exist_ok=True)
+        seed = int(p.get("seed") or random.randint(1, 99999))
+        frames = int(round(float(p.get("duration_s") or 0) * 20))
+        req = {"mode": "generate", "text": text, "frames": min(196, frames), "seed": seed, "cond_scale": float(p.get("guidance", 4.0)),
+               "temperature": float(p.get("temperature", 1.0)), "variations": 1}
+        await jobs.emit(job, progress=0.1, message=f"MoMask: \"{text[:80]}\"")
+        r = await asyncio.to_thread(momask.run, req)
+        if not r.get("ok"):
+            raise RuntimeError(r.get("error") or "MoMask failed")
+        smp = r["samples"][0]
+        in_place = bool(p.get("in_place", True))
+        fps = float(p.get("fps") or 30)
+        joints = momask.postprocess(smp["joints"], 20.0, fps, float(p.get("speed", 1.0)), float(p.get("intensity", 1.0)), bool(p.get("loop")),
+                                    in_place)
+        track, clean_rep, _ = M.prepare_track(M.from_smpl22(joints, fps), {})
+        await jobs.emit(job, progress=0.45, message=f"Retargeting {len(joints)} frames onto rig v{rig['number']}")
+        name = (p.get("name") or text)[:60]
+        rt = await _bake_track(rig, track, {"name": name, "mapping": p.get("mapping") or {}, "root_xy": "in_place" if in_place else "track",
+                                            "vertical": "ground_lock"}, d)
+        await jobs.emit(job, progress=0.75, message="Measuring the clip over its frames")
+        a, files = await _anim_test(d / "animated.glb", rig, d / "check")
+        return [Output("animation", [{"src": str(d / "animated.glb"), "role": "mesh", "name": "animated.glb"}] + files
+                       + [{"src": str(d / "track.json"), "role": "track", "name": "track.json"}],
+                       model="MoMask (HumanML3D) + 3D Engine retarget",
+                       settings={"animation": a, "retarget": {k: rt.get(k) for k in ("action", "frames", "scene_fps", "seconds", "scale",
+                                                                                      "facing_yaw_deg", "root_xy", "vertical", "mapping", "warnings")},
+                                 "momask": {"device": r.get("device"), "seconds": r.get("seconds"), "seed": seed, "frames_20fps": smp.get("frames")},
+                                 "cleaning": clean_rep, "rig": rig["id"], "in_place": in_place},
+                       prompt=text, parent_id=rig["id"],
+                       summary=_anim_summary(f"\"{text}\" (MoMask on {r.get('device')}, seed {seed}) on rig v{rig['number']}", a, rt))]
+
+
+class StudioMotion(JobProvider):
+    """A motion captured or generated in the Anim Studio (RGB Mocap, multi-camera or Prompt to motion), cleaned the same way and
+    retargeted onto the approved rig. settings: character, motion, root_xy (in_place | track | track_from_start), vertical."""
+    key, stage, title = "studio_motion", "animation", "Motion from the Anim Studio (mocap or saved MoMask), retargeted onto the rig"
+
+    def available(self) -> dict:
+        from ..services import find_blender
+        return {"ok": bool(find_blender()), "reason": "" if find_blender() else "3D Engine (Blender) is not installed"}
+
+    async def work(self, ctx: RunContext, job: dict) -> list[Output]:
+        from .. import config as C, jobs
+        from ..anim import characters as CH, motion as M
+        rig = next(v for v in ctx.inputs if v["group"] == "rig")
+        cid, mid = ctx.settings.get("character"), ctx.settings.get("motion")
+        if not cid or not mid:
+            raise ValueError("give the Anim Studio character and motion")
+        meta = next((m for m in CH.load(cid).get("motions", []) if m["id"] == mid), None)
+        if not meta:
+            raise ValueError("no such motion in that character")
+        d = C.CACHE_DIR / "pipeline" / job["id"]
+        d.mkdir(parents=True, exist_ok=True)
+        o = {k: ctx.settings[k] for k in ("root_xy", "vertical", "smooth", "fov_deg") if ctx.settings.get(k) is not None}
+        track, clean_rep, root_rep = M.prepare_track(M.load_track(cid, mid), o)
+        await jobs.emit(job, progress=0.3, message=f"Retargeting \"{meta['name']}\" onto rig v{rig['number']}")
+        bo = {"name": meta["name"][:60], "mapping": ctx.settings.get("mapping") or {}, **{k: o[k] for k in ("root_xy", "vertical") if k in o}}
+        rt = await _bake_track(rig, track, bo, d)
+        a, files = await _anim_test(d / "animated.glb", rig, d / "check")
+        return [Output("animation", [{"src": str(d / "animated.glb"), "role": "mesh", "name": "animated.glb"}] + files
+                       + [{"src": str(d / "track.json"), "role": "track", "name": "track.json"}],
+                       model=f"Anim Studio motion ({meta.get('source')}, {meta.get('model', '')}) + 3D Engine retarget",
+                       settings={"animation": a, "retarget": {k: rt.get(k) for k in ("action", "frames", "scale", "root_xy", "vertical", "warnings")},
+                                 "cleaning": clean_rep, "root_estimate": root_rep, "character": cid, "motion": mid, "rig": rig["id"]},
+                       prompt=meta["name"], parent_id=rig["id"], summary=_anim_summary(f"\"{meta['name']}\" on rig v{rig['number']}", a, rt))]
+
+
+TRIPO_PRESETS = ["preset:idle", "preset:walk", "preset:run", "preset:dive", "preset:climb", "preset:jump", "preset:slash", "preset:shoot",
+                 "preset:hurt", "preset:fall", "preset:turn"]
+
+
+class TripoRetarget(JobProvider):
+    """Optional cloud motion presets (Tripo POST /v3/animations/retarget, up to 5 presets). Tripo retargets only onto its own rig task, so
+    the current rig must have been made by the Tripo rig provider. settings: animations (preset names), in_place."""
+    local = False
+    key, stage, title = "tripo_retarget", "animation", "Tripo animation presets (cloud, uses Tripo credits; Tripo rigs only)"
+
+    def available(self) -> dict:
+        from . import tripo
+        s = tripo.status()
+        return {"ok": s["available"], "reason": s["reason"]}
+
+    async def work(self, ctx: RunContext, job: dict) -> list[Output]:
+        from .. import config as C, db
+        from . import tripo
+        rig = next(v for v in ctx.inputs if v["group"] == "rig")
+        task = ((rig.get("settings") or {}).get("tripo") or {}).get("task_id")
+        if not task:
+            raise ValueError("Tripo animates only a rig Tripo made: rig with the Tripo rig provider first")
+        presets = [x for x in (ctx.settings.get("animations") or ["preset:walk"]) if x in TRIPO_PRESETS][:5]
+        if not presets:
+            raise ValueError(f"animations must be among {', '.join(TRIPO_PRESETS)}")
+        d = C.CACHE_DIR / "pipeline" / job["id"]
+        d.mkdir(parents=True, exist_ok=True)
+        old = db.get_job(ctx.settings["_retry_job"]) if ctx.settings.get("_retry_job") else None
+        resume = ((old or {}).get("params") or {}).get("tripo_task")
+        got = await tripo.retarget_task(job, task, {"animations": presets, "out_format": "glb", "animate_in_place": bool(ctx.settings.get("in_place"))},
+                                        d, resume)
+        a, files = await _anim_test(Path(got["mesh"]), rig, d / "check")
+        return [Output("animation", [{"src": got["mesh"], "role": "mesh", "name": "animated.glb"}] + files, model="Tripo retarget",
+                       settings={"animation": a, "tripo": got["tripo"], "rig": rig["id"], "presets": presets}, prompt=", ".join(presets),
+                       parent_id=rig["id"],
+                       summary=_anim_summary(f"Tripo presets {', '.join(presets)} (task {got['tripo']['task_id']}, "
+                                             f"{got['tripo'].get('credits_consumed')} credits)", a))]
+
+
 # ------------------------------------------------------------------ inspection
 class BlenderInspect(Provider):
     """Measures the input mesh (backend/blender/inspect_mesh.py); the result is a validation of that version, not a new version."""
@@ -993,7 +1323,7 @@ class BlenderInspect(Provider):
 REGISTRY: dict[str, list[Provider]] = {k: [] for k in STAGES}
 for _p in (LocalReference(), LocalHDMesh(), TripoMesh("hd_mesh", "v3.1-20260211"), TripoMesh("prod_mesh", "P2-20260801"), BlenderInspect(),
            LocalRepair(), LibraryImport(), LocalSegment(), LocalPartsEdit(), LocalRetopo(), LocalUV(), LocalTextureBake(), TripoTexture(),
-           LocalTextureEdit()):
+           LocalTextureEdit(), LocalAutoRig(), Mesh2MotionRig(), TripoRig(), MoMaskMotion(), StudioMotion(), TripoRetarget()):
     REGISTRY[_p.stage].append(_p)
 
 

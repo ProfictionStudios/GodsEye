@@ -1,9 +1,17 @@
 # Pending issues
 
-Updated 23 Nov 2026, at the end of Batch 7. Newest first.
+Updated 23 Nov 2026, at the end of Batch 8. Newest first.
 
 | # | Issue | Why it is open | Planned |
 |---|---|---|---|
+| 38 | The automatic rig needs a biped standing in a T- or A-pose with its legs apart, seen from −Y. Arms down, sitting poses and non-bipeds are refused with reasons | Landmarks come from the front silhouette | Mesh2Motion by hand covers the rest; Tripo's creature rig types (fake-server tested only) |
+| 39 | Bone heat leaves loose pieces empty (Mesh2Motion's mannequin is built from separate pieces: 27% of its vertices got nearest-bone weights). Nearest-bone weights can reach across a nearby limb | Heat needs one connected surface | The deformation gate guards it; the share is reported. Possible fix: weight loose pieces from the surface they touch |
+| 40 | The automatic skeleton has no fingers, face or twist bones (one hand bone per side) | First version | Finger chains from the hand silhouette |
+| 41 | Mesh2Motion send and import were not run live | — | Run it on the next character |
+| 42 | The 6 test poses are fixed rotations in each bone's own axes. On the automatic rig, "arm raise" swings the arm down: the test measures how the skin deforms, not the direction | The Anim Studio's test was written for Mesh2Motion's bone rolls | Pose by world direction |
+| 43 | Demon's run summary sometimes says a version is "approved for the next stage" before the user approved it (adventurer texture v1) | Model wording; the state machine and the gates are not affected | Tighten the summary prompt: never state approval |
+| 44 | The animation floor check uses the rest floor: a clip can float (the highest lowest point is reported, not gated) | A jump legitimately leaves the floor | A foot-contact check for in-place walks |
+| 45 | MoMask takes about 40 s per request on the GPU (it loads its models every time) | Separate environment, one process per request | Keep it loaded while the pipeline is busy |
 | 31 | No local texture generator: local textures come only from the generator mesh's own colours or the reference picture projected onto it. Hunyuan3D 2.1 PBR paint is **not installed** (earlier docs said it was) | It needs Tencent's own environment, a compiled CUDA rasteriser and about 21 GB of VRAM; no download without the user's yes | Ask the user before installing anything; optional Tripo texture exists |
 | 32 | Tripo texture tested only against a fake server. The `texture_prompt.image` object shape (`{"file_token": ...}`) is inferred: the docs show the shape for `style_image` only | No key; credits | Check with the first real run |
 | 33 | Region edit limits: only the base colour changes; H3's picture may not line up exactly at the box edge; texels seen at a grazing angle get stretched colour; the seam check is not run again after an edit | Projection from one side picture | Edit from two sides; a seam check on the edited map |

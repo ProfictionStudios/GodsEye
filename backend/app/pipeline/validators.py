@@ -289,6 +289,51 @@ def texture_checks(t: dict) -> list[dict]:
     return out
 
 
+def rig_checks(r: dict) -> list[dict]:
+    """A rig counts as passed only after measured joint deformation (architecture §4, Batch 8): the 6-pose test must have run on the
+    humanoid bones and passed every pose, the skin must cover every vertex with at most 4 normalised influences, the bones a retarget
+    needs must be recognised, and the mesh must be the approved geometry."""
+    sk = (r.get("analysis") or {}).get("skin") or {}
+    dfm = r.get("deformation") or {}
+    tests = [t for t in dfm.get("tests") or [] if "ok" in t]
+    failed = [f"{t['test']}: {'; '.join(t.get('problems') or [])}" for t in tests if not t.get("ok")]
+    vols = [abs(t["volume_change"]) for t in tests if t.get("volume_change") is not None]
+    miss = r.get("missing_roles") or []
+    gm = r.get("geometry_match") or {}
+    out = [chk("mesh unchanged by rigging" if "rest_deviation_m" in r else "same mesh as the approved geometry (triangles, size)",
+               r.get("rest_deviation_m") if "rest_deviation_m" in r else gm.get("triangles"), "unchanged", bool(r.get("geometry_unchanged"))),
+           chk("joint deformation test (poses passed / run)", f"{dfm.get('passed', 0)}/{len(tests)}", "all of at least 5", len(tests) >= 5 and not failed,
+               note="; ".join(failed) if failed else "arm raise, elbow, knee, leg raise, spine twist, head turn: tearing, collapse, wrong influence"),
+           chk("skin covers every vertex", sk.get("coverage"), ">= 0.999", (sk.get("coverage") or 0) >= 0.999),
+           chk("vertices with more than 4 influences", sk.get("more_than_4_influences"), "0", sk.get("more_than_4_influences") == 0,
+               note="game engines skin with at most 4"),
+           chk("weights not normalised", sk.get("not_normalised"), "0", sk.get("not_normalised") == 0),
+           chk("bones a retarget needs (hips, thighs, shins, upper arms, forearms)", "all found" if not miss else "missing: " + ", ".join(miss),
+               "all found", not miss),
+           chk("largest volume change in a test pose", round(max(vols), 4) if vols else "not measured", "reported", True, gate=False),
+           chk("bones", r.get("bones"), "reported", True, gate=False),
+           chk("rest pose", ((r.get("analysis") or {}).get("pose") or {}).get("type"), "reported", True, gate=False)]
+    w = r.get("weights") or {}
+    if w.get("nearest_bone_share") is not None:
+        out.append(chk("vertices weighted by nearest bone (bone heat left them empty)", w.get("nearest_bone_share"), "reported", True, gate=False))
+    return out
+
+
+def animation_checks(a: dict) -> list[dict]:
+    """A clip on the approved rig, measured over its frames (first limits, Batch 8): the skeleton really moves, the skin does not tear or
+    collapse at any sampled frame, the body does not sink into the floor, and the mesh is the rig's."""
+    sm = a.get("same_mesh_as_rig") or {}
+    return [chk("same mesh as the rig (triangles, size)", sm.get("triangles"), "unchanged", bool(sm.get("same"))),
+            chk("frames", a.get("frames"), ">= 2", (a.get("frames") or 0) >= 2),
+            chk("bones that move", a.get("moving_bones"), ">= 3", (a.get("moving_bones") or 0) >= 3),
+            chk("edges stretched over 2x (worst sampled frame)", a.get("stretched_share_max"), "<= 0.002", (a.get("stretched_share_max") or 0) <= 0.002),
+            chk("edges squashed under 0.35x (worst sampled frame)", a.get("squashed_share_max"), "<= 0.004", (a.get("squashed_share_max") or 0) <= 0.004),
+            chk("lowest point below the floor (share of height)", a.get("below_floor_share"), "<= 0.02", (a.get("below_floor_share") or 0) <= 0.02),
+            chk("length (s)", a.get("seconds"), "reported", True, gate=False),
+            chk("root travel (m)", a.get("root_travel_m"), "reported", True, gate=False),
+            chk("highest lowest point (m; feet off the floor)", a.get("highest_lowest_point_m"), "reported", True, gate=False)]
+
+
 CAP_HEAVY = 0.25      # a part whose flat caps are more than this share of its surface was a patch of another part's skin
 
 
