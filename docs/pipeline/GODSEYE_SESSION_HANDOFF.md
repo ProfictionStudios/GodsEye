@@ -85,7 +85,7 @@ Batch 10 ran on 23 Nov 2026 and is **not complete** ([GODSEYE_REGRESSION.md](GOD
 1. **Character segmentation:**
    - split along the rig check's landmarks (head at the neck, arms at the armpits, legs at the crotch);
    - cap the branching cuts (#23), so parts are closed and do not cross.
-2. **Semantic parts (hair, eyes, eyebrows):** no local model is installed. Options are an optional Tripo semantic segmentation provider (v2, cloud) or a local part model. **Ask the user before any download.**
+2. **Semantic parts (hair, eyes, eyebrows):** no local model is installed. Options are an optional Tripo semantic segmentation provider (v2, cloud) or a local part model. The local candidates were researched on 23 Nov 2026 ([GODSEYE_PART_MODELS_RESEARCH.md](GODSEYE_PART_MODELS_RESEARCH.md)): PartLLM first (segments by part name), then Hunyuan3D-Part (X-Part) and StdGEN. Nothing is downloaded. **Ask the user before any download.**
 3. **Double-layered cape:** bake from a cleaned source (merge the double layer), or limit the bake's ray distance on thin sheets.
 
 Other test assets: the adventurer `ba2dea0ffa814c4c` (rigged, animated, exported); the rock and the fan (static, textured; their textures wait for the user's approval).
