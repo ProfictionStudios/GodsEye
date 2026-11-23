@@ -313,6 +313,56 @@ def test_b_retexture(R: dict):
     save(R)
 
 
+def test_b_again(R: dict):
+    """B3: test B's character again after the fixes (see-through holes in retopo, character segmentation along the skeleton, texture colours
+    from the reference views), from the same approved references and HD mesh. Added next to the first result, which stays."""
+    B = R["tests"]["B"]
+    pid = B["project"]
+    T = {"name": "Test B again after the fixes (same references and HD mesh)", "steps": [], "items": [], "started": time.time()}
+    B.setdefault("reruns", []).append(T)
+    hd_id = next(s["version"]["id"] for s in B["steps"] if s["stage"] == "hd_mesh")      # from the original HD mesh, not the old game mesh
+    _, rt = stage(T, pid, "retopo", {"inputs": [hd_id], "settings": {"topology": "quad"}})
+    _, uv = stage(T, pid, "uv")
+    _, tx = stage(T, pid, "texture", {"settings": {"tex": 2048, "colors": "auto"}})
+    ct = compare(tx["id"]) if tx else {}
+    T["compare_tex"] = ct
+    _, seg = stage(T, pid, "segment", {"settings": {"granularity": "character"}}, approve=False)
+    rc = post(f"/api/pipeline/projects/{pid}/rig-check")
+    _, rig = stage(T, pid, "rig")
+    _, an = stage(T, pid, "animation", {"provider": "momask_motion", "settings": {"prompt": "a person walks forward", "duration_s": 4, "in_place": True, "seed": 3}})
+    _, ex = stage(T, pid, "export", {"settings": {"formats": ["glb", "fbx", "usd"], "preset": "unity", "name": "Ranger"}}, approve=False)
+    T["export"] = ex and {"id": ex["id"], "checks": checks_of(ex)}
+    B["export"] = T["export"]
+    save(R)
+    rtv = version(rt["id"]) if rt else {}
+    rr = (rtv.get("settings") or {}).get("retopo") or {}
+    item(T, "Mesh intact after retopology (no see-through holes)", "pass" if rt and (rr.get("holes_max") or 0) <= 0.003 and
+         all(x["passed"] for x in checks_of(rtv) if x.get("gate", True)) else "fail",
+         {"holes_max": rr.get("holes_max"), "outline_min": rr.get("outline_min_all"), "topology": rr.get("topology"), "fallbacks": rr.get("fallbacks"),
+          "faces": rr.get("faces_total")})
+    segv = version(seg["id"]) if seg else None
+    parts = ((segv or {}).get("settings", {}).get("segment") or {}).get("parts") or []
+    names = sorted(p["name"] for p in parts)
+    seg_gates = [x for x in checks_of(segv) if x.get("gate", True)] if segv else []
+    item(T, "Correct segmentation", "pass" if names == sorted(["head", "torso", "left_arm", "right_arm", "left_leg", "right_leg"]) and
+         all(p.get("closed") for p in parts) and all(x["passed"] for x in seg_gates) else "fail",
+         {"parts": [{"name": p["name"], "closed": p.get("closed"), "area_share": p.get("area_share"), "open_edges": p.get("open_edges"),
+                     "non_manifold": p.get("non_manifold_edges")} for p in parts],
+          "failed_gates": [f"{x['name']}: {x['value']}" for x in seg_gates if not x["passed"]]})
+    dfm = ((version(rig["id"])["settings"].get("rig") or {}).get("deformation") or {}) if rig else {}
+    item(T, "Valid rig", "pass" if rig and all(x["passed"] for x in checks_of(rig) if x.get("gate", True)) else "fail",
+         [f"{x['name']}: {x['value']}" for x in checks_of(rig)] if rig else None)
+    item(T, "Working joint deformation", "pass" if dfm.get("passed") == 6 and an and all(x["passed"] for x in checks_of(an) if x.get("gate", True)) else "fail",
+         {"poses_passed": dfm.get("passed"), "animation_state": an and an.get("status")})
+    item(T, "Texture consistency", "pass" if tx and all(x["passed"] for x in checks_of(tx) if x.get("gate", True)) and (ct.get("colour") or {}).get("delta_e_median", 99) <= 20 else "fail",
+         {"colour_delta_e_per_view": {w: r.get("colour_delta_e") for w, r in (ct.get("views") or {}).items()}, "median": (ct.get("colour") or {}).get("delta_e_median"),
+          "colours_from": ((version(tx["id"])["settings"].get("texture") or {}).get("colours_from")) if tx else None})
+    item(T, "Hands and limbs intact", "pass" if rc.get("riggable") and dfm.get("passed") == 6 else "fail",
+         {"arm_spans_m": [t.get("span_m") for t in (rc.get("arm_trace") or {}).values()], "rig_check_reasons": rc.get("reasons")})
+    T["finished"] = time.time()
+    save(R)
+
+
 def test_c(R: dict):
     """C: an existing defective mesh (the hollow-skin rock from the first screenshot's library model)."""
     T = R["tests"]["C"] = {"name": "Existing defective mesh", "steps": [], "items": [], "started": time.time()}
@@ -486,6 +536,8 @@ if __name__ == "__main__":
                 test_b(R)
             elif t == "B2":
                 test_b_retexture(R)
+            elif t == "B3":
+                test_b_again(R)
             elif t == "C":
                 test_c(R)
             elif t in ("D", "E", "F"):

@@ -713,7 +713,8 @@ function StageRow({ s, d, busy, onRun, onRetry, onVersion, onPartsEdit, onTextur
           {s.stage === "segment" && (
             <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
               <select className="field !w-auto !py-1 text-xs" value={gran} onChange={(e) => setGran(e.target.value)}>
-                <option value="simple">Simple (large volumes)</option><option value="balanced">Balanced</option><option value="detailed">Detailed (small parts too)</option></select>
+                <option value="simple">Simple (large volumes)</option><option value="balanced">Balanced</option><option value="detailed">Detailed (small parts too)</option>
+                <option value="character">Character: head, torso, arms, legs (along the skeleton)</option></select>
               <button className="btn btn-gold !py-1.5 text-xs" disabled={!canRun} onClick={() => onRun("segment", { provider: prov, settings: { granularity: gran } })}>Segment the current mesh</button>
               <span className="text-[11px] text-faint">Parts are volumes cut at their necks; thin sheets are their own parts. Caps are flat.</span>
             </div>
@@ -766,6 +767,47 @@ function StageRow({ s, d, busy, onRun, onRetry, onVersion, onPartsEdit, onTextur
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+// Every version of the asset that holds a model, in one place: the original AI mesh, repaired, retopologized, split, joined, textured,
+// rigged, animated, exported. Nothing is ever overwritten, so any of them can be looked at, downloaded or made the one in use again.
+const KIND_LABEL: Record<string, string> = {
+  hd_mesh: "Original AI-generated mesh", prod_mesh: "Smart mesh (production topology)", repaired_mesh: "Repaired (fixed) mesh",
+  retopo_mesh: "Retopologized game mesh", uv: "UV-unwrapped mesh", parts: "Split into parts", texture_set: "Textured", rig: "Rigged",
+  animation: "Animated", export: "Exported",
+};
+
+function ModelVersions({ d, busy, onApprove, onJoin }: { d: PDetail; busy: boolean; onApprove: (vid: string) => void;
+  onJoin: (vid: string, parts: string[]) => void }) {
+  const all = d.stages.flatMap((s) => s.versions).filter((v) => v.files.some((f) => f.role === "mesh" && /\.(glb|gltf)$/i.test(f.name)));
+  const order = ["hd_mesh", "prod_mesh", "repaired_mesh", "retopo_mesh", "parts", "uv", "texture_set", "rig", "animation", "export"];
+  all.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || a.number - b.number);
+  const [vid, setVid] = useState<string>(() => all.find((v) => v.kind === "hd_mesh")?.id || all[0]?.id || "");
+  const v = all.find((x) => x.id === vid) || all[0];
+  if (!v) return null;
+  const mesh = v.files.find((f) => f.role === "mesh")!;
+  const parts = v.kind === "parts" ? (((v.settings?.segment || {}).parts || []) as { name: string }[]).map((p) => p.name) : [];
+  const state = v.stale ? "stale" : v.current ? "in use" : v.approved ? "approved" : v.status === "validated" ? "checks passed" : v.status;
+  const canUse = !v.current && !v.stale && v.status !== "failed_validation" && v.status !== "rejected" && !!v.validation?.passed;
+  return (
+    <div className="card p-4">
+      <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+        <Layers size={15} className="text-gold" /><span className="font-medium">Model versions</span>
+        <select className="field !w-auto max-w-full !py-1 text-xs" value={v.id} onChange={(e) => setVid(e.target.value)}>
+          {all.map((x) => <option key={x.id} value={x.id}>{KIND_LABEL[x.kind] || x.kind} v{x.number}{x.current ? " (in use)" : x.stale ? " (stale)" : x.approved ? " (approved)" : x.status === "failed_validation" ? " (failed checks)" : ""}</option>)}
+        </select>
+        <span className={`rounded px-1.5 py-0.5 text-[10.5px] ${v.current ? "bg-ok/15 text-ok" : v.stale || v.status === "failed_validation" ? "bg-warn/15 text-warn" : "bg-raised text-mute"}`}>{state}</span>
+        <a className="btn !py-1 text-[11px]" href={pipeline.file(v.id, "mesh")} download={`${d.project.name}_${v.kind}_v${v.number}.glb`}>Download GLB</a>
+        {canUse && <button className="btn btn-gold !py-1 text-[11px]" disabled={busy} onClick={() => onApprove(v.id)}
+          title="Approve this version: it becomes the one the next stages use; what was made from the other version becomes stale (kept)"><Check size={12} /> Use this one</button>}
+        {v.kind === "parts" && parts.length > 1 && <button className="btn !py-1 text-[11px]" disabled={busy} onClick={() => onJoin(v.id, parts)}
+          title="Join every part back into one piece as a new version (the split version is kept)">Join all parts</button>}
+      </div>
+      <div className="mt-1 text-[11.5px] text-mute">{v.summary?.split("[")[0] || ""}</div>
+      <InspectViewer key={v.id} url={pipeline.file(v.id, "mesh")} className="mt-2 h-[420px]" />
+      <div className="mt-1 text-[11px] text-faint">{all.length} version(s) with a model. Nothing is overwritten: every stage adds a version, so the original AI mesh is always here. {mesh.name}</div>
     </div>
   );
 }
@@ -909,6 +951,8 @@ export default function AssetPipeline({ onBack }: { onBack: () => void }) {
                       </div>
                     ) : <div className="mt-2 text-[12px] text-faint">No spec details yet. Demon writes them once from these fields and the approved picture.</div>}
                   </div>
+                  <ModelVersions key={d.project.id} d={d} busy={busy} onApprove={(vid) => act(() => pipeline.approve(vid, "chosen in Model versions"))}
+                    onJoin={(vid, parts) => act(() => pipeline.partsEdit(vid, [{ op: "merge", parts, name: "joined" }]))} />
                   {d.stages.map((s) => (
                     <StageRow key={s.stage} s={s} d={d} busy={busy}
                       onRun={(stage, b) => act(() => pipeline.run(d.project.id, stage, b))}

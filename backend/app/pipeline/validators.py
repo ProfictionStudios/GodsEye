@@ -230,6 +230,9 @@ def retopo_checks(rt: dict) -> list[dict]:
            chk("surface lost (thin features gone)", round(rt.get("surface_lost_max") or 0, 4), "<= 0.03", (rt.get("surface_lost_max") or 0) <= 0.03,
                note="source surface points farther than 2.5 voxels from the new mesh"),
            chk("surface outside the source's bounds (spikes)", round(rt.get("spikes_max") or 0, 4), "<= 0.002", (rt.get("spikes_max") or 0) <= 0.002)]
+    if "holes_max" in rt:                         # measured since Batch 10 (older versions have no such value)
+        out.append(chk("see-through holes (worst view)", rt["holes_max"], "<= 0.003", rt["holes_max"] <= 0.003,
+                       note="source outline the new mesh no longer covers although it surrounds it: holes through a thin sheet (a cape)"))
     faces, budget = rt.get("faces_total") or rt.get("faces") or 0, rt.get("budget") or 0
     if budget:
         out.append(chk("faces against the budget", f"{faces:,} / {budget:,}", "<= 1.3 x budget", faces <= 1.3 * budget,

@@ -1208,7 +1208,7 @@
     }
    },
    "export": {
-    "id": "9952e706131442eb",
+    "id": "817de1e63d464e8e",
     "checks": [
      {
       "name": "files unchanged since stored (SHA-256)",
@@ -1693,6 +1693,286 @@
       ]
      },
      "finished": 1795417742.9415052
+    },
+    {
+     "name": "Texture consistency after the shape-only fix",
+     "steps": [
+      {
+       "stage": "texture",
+       "run": "8c296315d73b4fff",
+       "state": "WAITING_FOR_USER",
+       "seconds": 20,
+       "provider": "blender_texture_bake",
+       "error": "",
+       "version": {
+        "id": "1f30396476d847d5",
+        "kind": "texture_set",
+        "number": 6
+       },
+       "failed_gates": [],
+       "summary": "Baked base_color, normal at 2048px from hd_mesh v1 (colours from the generated model's own colours) onto uv v1 of retopo_mesh v1; unbaked colour 0.0%; geometry and UVs unchanged.",
+       "approved": true
+      },
+      {
+       "stage": "export",
+       "run": "8f0f5f77e6ab4cba",
+       "state": "WAITING_FOR_USER",
+       "seconds": 6,
+       "provider": "blender_export",
+       "error": "",
+       "version": {
+        "id": "726e76af77f5450d",
+        "kind": "export",
+        "number": 6
+       },
+       "failed_gates": [],
+       "summary": "Exported animation v1 as glb, fbx, usd (unity preset); every file was read back in the 3D Engine and compared."
+      }
+     ],
+     "items": [
+      {
+       "item": "Texture consistency",
+       "verdict": "fail",
+       "evidence": {
+        "colours_from": "the generated model's own colours",
+        "source_colours": "material colours",
+        "colour_delta_e_per_view": {
+         "front": 34.6,
+         "left": 35.2,
+         "back": 33.0,
+         "right": 36.5
+        },
+        "median": 35.2,
+        "seam_jump": [
+         0.0,
+         0.0
+        ]
+       }
+      }
+     ],
+     "started": 1795419935.6056285,
+     "compare_tex": {
+      "version": "1f30396476d847d5",
+      "score": 88,
+      "views": {
+       "front": {
+        "iou": 0.891,
+        "aspect_model": 0.96,
+        "aspect_picture": 0.955,
+        "aspect_change": 0.006,
+        "diff": "E:\\GodsEye\\cache\\pipeline\\c29a15b5c1cb4f18\\diff_front.png",
+        "colour_delta_e": 34.6
+       },
+       "left": {
+        "iou": 0.861,
+        "aspect_model": 0.23,
+        "aspect_picture": 0.223,
+        "aspect_change": 0.035,
+        "diff": "E:\\GodsEye\\cache\\pipeline\\c29a15b5c1cb4f18\\diff_left.png",
+        "colour_delta_e": 35.2
+       },
+       "back": {
+        "iou": 0.908,
+        "aspect_model": 0.96,
+        "aspect_picture": 0.95,
+        "aspect_change": 0.011,
+        "diff": "E:\\GodsEye\\cache\\pipeline\\c29a15b5c1cb4f18\\diff_back.png",
+        "colour_delta_e": 33.0
+       },
+       "right": {
+        "iou": 0.879,
+        "aspect_model": 0.23,
+        "aspect_picture": 0.229,
+        "aspect_change": 0.004,
+        "diff": "E:\\GodsEye\\cache\\pipeline\\c29a15b5c1cb4f18\\diff_right.png",
+        "colour_delta_e": 36.5
+       }
+      },
+      "colour": {
+       "delta_e_median": 35.2,
+       "views": 4,
+       "verdict": "different colours",
+       "method": "CIE76 Delta E between each view picture and the model's flat (unlit) texture colours from the same camera, over the pixels where both show the object; lower is better (10 = a clear difference)"
+      }
+     },
+     "export": {
+      "id": "726e76af77f5450d",
+      "checks": [
+       {
+        "name": "files unchanged since stored (SHA-256)",
+        "value": true,
+        "limit": "all match",
+        "passed": true,
+        "gate": true,
+        "note": ""
+       },
+       {
+        "name": "GLB read back matches the asset",
+        "value": "same triangles, size, materials, skeleton, clips",
+        "limit": "same",
+        "passed": true,
+        "gate": true,
+        "note": "22,549 triangles, 1 material(s), 2/2 maps, 22 bones, 1 clip(s)"
+       },
+       {
+        "name": "FBX read back matches the asset",
+        "value": "same triangles, size, materials, skeleton, clips",
+        "limit": "same",
+        "passed": true,
+        "gate": true,
+        "note": "22,549 triangles, 1 material(s), 2/2 maps, 22 bones, 1 clip(s)"
+       },
+       {
+        "name": "USD read back matches the asset",
+        "value": "same triangles, size, materials, skeleton, clips",
+        "limit": "same",
+        "passed": true,
+        "gate": true,
+        "note": "22,549 triangles, 1 material(s), 2/2 maps, 22 bones, 1 clip(s)"
+       }
+      ]
+     },
+     "finished": 1795419982.3391237
+    },
+    {
+     "name": "Texture consistency after the shape-only fix",
+     "steps": [
+      {
+       "stage": "texture",
+       "run": "b84f04ec0cb64a8e",
+       "state": "WAITING_FOR_USER",
+       "seconds": 12,
+       "provider": "blender_texture_bake",
+       "error": "",
+       "version": {
+        "id": "eef708d2d8374f36",
+        "kind": "texture_set",
+        "number": 7
+       },
+       "failed_gates": [],
+       "summary": "Baked base_color, normal at 2048px from hd_mesh v1 (colours from the reference views projected (back, front, left, right)) onto uv v1 of retopo_mesh v1; unbaked colour 0.6%; geometry and UVs unchanged.",
+       "approved": true
+      },
+      {
+       "stage": "export",
+       "run": "d89652ac81dd47bb",
+       "state": "WAITING_FOR_USER",
+       "seconds": 7,
+       "provider": "blender_export",
+       "error": "",
+       "version": {
+        "id": "817de1e63d464e8e",
+        "kind": "export",
+        "number": 7
+       },
+       "failed_gates": [],
+       "summary": "Exported animation v1 as glb, fbx, usd (unity preset); every file was read back in the 3D Engine and compared."
+      }
+     ],
+     "items": [
+      {
+       "item": "Texture consistency",
+       "verdict": "pass",
+       "evidence": {
+        "colours_from": "the reference views projected (back, front, left, right)",
+        "source_colours": "none",
+        "colour_delta_e_per_view": {
+         "front": 3.0,
+         "left": 13.6,
+         "back": 3.7,
+         "right": 7.0
+        },
+        "median": 7.0,
+        "seam_jump": [
+         0.0318,
+         0.1373
+        ]
+       }
+      }
+     ],
+     "started": 1795419994.3650656,
+     "compare_tex": {
+      "version": "eef708d2d8374f36",
+      "score": 88,
+      "views": {
+       "front": {
+        "iou": 0.891,
+        "aspect_model": 0.96,
+        "aspect_picture": 0.955,
+        "aspect_change": 0.006,
+        "diff": "E:\\GodsEye\\cache\\pipeline\\844c0a7acbea472b\\diff_front.png",
+        "colour_delta_e": 3.0
+       },
+       "left": {
+        "iou": 0.861,
+        "aspect_model": 0.23,
+        "aspect_picture": 0.223,
+        "aspect_change": 0.035,
+        "diff": "E:\\GodsEye\\cache\\pipeline\\844c0a7acbea472b\\diff_left.png",
+        "colour_delta_e": 13.6
+       },
+       "back": {
+        "iou": 0.908,
+        "aspect_model": 0.96,
+        "aspect_picture": 0.95,
+        "aspect_change": 0.011,
+        "diff": "E:\\GodsEye\\cache\\pipeline\\844c0a7acbea472b\\diff_back.png",
+        "colour_delta_e": 3.7
+       },
+       "right": {
+        "iou": 0.879,
+        "aspect_model": 0.23,
+        "aspect_picture": 0.229,
+        "aspect_change": 0.004,
+        "diff": "E:\\GodsEye\\cache\\pipeline\\844c0a7acbea472b\\diff_right.png",
+        "colour_delta_e": 7.0
+       }
+      },
+      "colour": {
+       "delta_e_median": 7.0,
+       "views": 4,
+       "verdict": "close",
+       "method": "CIE76 Delta E between each view picture and the model's flat (unlit) texture colours from the same camera, over the pixels where both show the object; lower is better (10 = a clear difference)"
+      }
+     },
+     "export": {
+      "id": "817de1e63d464e8e",
+      "checks": [
+       {
+        "name": "files unchanged since stored (SHA-256)",
+        "value": true,
+        "limit": "all match",
+        "passed": true,
+        "gate": true,
+        "note": ""
+       },
+       {
+        "name": "GLB read back matches the asset",
+        "value": "same triangles, size, materials, skeleton, clips",
+        "limit": "same",
+        "passed": true,
+        "gate": true,
+        "note": "22,549 triangles, 1 material(s), 2/2 maps, 22 bones, 1 clip(s)"
+       },
+       {
+        "name": "FBX read back matches the asset",
+        "value": "same triangles, size, materials, skeleton, clips",
+        "limit": "same",
+        "passed": true,
+        "gate": true,
+        "note": "22,549 triangles, 1 material(s), 2/2 maps, 22 bones, 1 clip(s)"
+       },
+       {
+        "name": "USD read back matches the asset",
+        "value": "same triangles, size, materials, skeleton, clips",
+        "limit": "same",
+        "passed": true,
+        "gate": true,
+        "note": "22,549 triangles, 1 material(s), 2/2 maps, 22 bones, 1 clip(s)"
+       }
+      ]
+     },
+     "finished": 1795420028.5934029
     }
    ],
    "segmentation_on_game_mesh": {
@@ -1721,7 +2001,57 @@
      "by": "visual review of the renders (assistant)",
      "why": "after the fixes the measured median Delta E is 6.9 (front 3.8, back 3.9, right 6.9, left 13.5), but the front render still shows light patches on the right half of the cape: the HD source has 34,049 non-manifold edges (a double-layered cape) and the bake takes the wrong layer there"
     }
-   }
+   },
+   "reruns": [
+    {
+     "name": "Test B gaps after the fixes (recorded by hand; runner B3 stopped when it aimed at the wrong mesh)",
+     "items": [
+      {
+       "item": "Correct segmentation",
+       "verdict": "partial",
+       "evidence": {
+        "run": "3110556ba7374afe",
+        "version": "225f595c464243c6",
+        "method": "skeleton (granularity character)",
+        "parts": [
+         "torso closed",
+         "head closed",
+         "left_arm closed",
+         "right_arm 1 non-manifold edge",
+         "left_leg closed",
+         "right_leg closed"
+        ],
+        "self_intersections": 0.04457,
+        "gates": "all passed"
+       }
+      },
+      {
+       "item": "Mesh intact after retopology (no see-through holes)",
+       "verdict": "fail",
+       "evidence": {
+        "found": "the game mesh (retopo v1) has holes through the cape: on a red background the cape patches show red; closed surface (0 open edges) with tunnels, outline 97.8%",
+        "new_gate": "see-through holes (worst view) <= 0.3%",
+        "retopo_v3_from_hd": {
+         "holes_front": 0.0035,
+         "state": "RETRY_REQUIRED"
+        },
+        "tried": [
+         "24k quads: 0.54%",
+         "40k quads: 0.36%",
+         "triangles: 0.9% (HD has 34,049 non-manifold edges)",
+         "solidify open sheets: destroyed the shape (removed)",
+         "repair stage: 15,044 open edges, rolled back"
+        ]
+       }
+      },
+      {
+       "item": "Texture consistency",
+       "verdict": "partial",
+       "evidence": "measured median Delta E 7.0 after the fixes; the remaining cape patches are holes in the geometry (see above), not texture"
+      }
+     ]
+    }
+   ]
   },
   "C": {
    "name": "Existing defective mesh",

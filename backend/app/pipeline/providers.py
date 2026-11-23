@@ -442,15 +442,16 @@ class LocalSegment(Provider):
         v = ctx.inputs[0]
         mesh = store.file_path(v, "mesh")
         gran = ctx.settings.get("granularity", "balanced")
-        if gran not in ("simple", "balanced", "detailed"):
-            raise ValueError("granularity must be simple, balanced or detailed")
+        if gran not in ("simple", "balanced", "detailed", "character"):
+            raise ValueError("granularity must be simple, balanced, detailed or character")
         d = Path(tempfile.mkdtemp(prefix="ge_seg_"))
         cfg = d / "cfg.json"
         cfg.write_text(_json.dumps({"granularity": gran}), encoding="utf-8")
-        rep = await asyncio.to_thread(blender._run, ["segment", str(mesh), str(d / "a"), str(cfg)], 1800)
+        # character: cut along the skeleton (head, torso, arms, legs: anatomical names, no naming pass needed)
+        rep = await asyncio.to_thread(blender._run, ["segment_body" if gran == "character" else "segment", str(mesh), str(d / "a"), str(cfg)], 1800)
         ref = store.current(ctx.project["id"], "reference")
         pic = store.file_path(ref, "picture") if ref else None
-        nm = await name_parts(d / "a", rep, pic, f"{ctx.project['name']} ({ctx.spec.get('category') or 'object'})")
+        nm = {} if gran == "character" else await name_parts(d / "a", rep, pic, f"{ctx.project['name']} ({ctx.spec.get('category') or 'object'})")
         out_dir, applied = d / "a", None
         if nm.get("names"):
             ops_list = _rename_ops(nm["names"])
@@ -609,19 +610,22 @@ class LocalRetopo(JobProvider):
             await jobs.emit(job, progress=0.05 + 0.85 * k / max(total, 1), message=f"Retopology of {label}: {n:,} {topo} faces")
             r = await asyncio.to_thread(blender._run, ["retopo_geometry", str(src), str(out), str(n), str(it), str(kpb), topo], 1800)
             s = _retopo_summary(r)
-            bad_shape = s["outline_min"] < 0.85 or (s["surface_lost"] or 0) > 0.03
+            # see-through holes count as a lost shape too: a thin cape remeshed into a closed surface with tunnels (regression Test B)
+            bad_shape = s["outline_min"] < 0.85 or (s["surface_lost"] or 0) > 0.03 or (s.get("holes") or 0) > HOLES_MAX
             over = (s["faces"] or 0) > 1.5 * n
             if topo == "quad" and (bad_shape or over):
                 # quads lost the shape (thin blades, wires: 23 Nov 2026, a fan guard kept 42 % of its outline), or an open part was voxel
                 # rebuilt far over its share of the budget (the fan's motor housing: 6,945 faces for a share of 1,784). Triangles keep thin
                 # features and hold the budget; they are used only when they keep the shape.
-                why = (f"quads lost the shape (outline {s['outline_min']:.0%}, surface lost {(s['surface_lost'] or 0):.0%})" if bad_shape else
+                why = (f"quads lost the shape (outline {s['outline_min']:.0%}, surface lost {(s['surface_lost'] or 0):.0%}, see-through holes "
+                       f"{(s.get('holes') or 0):.1%})" if bad_shape else
                        f"quads came out at {s['faces']:,} faces for a share of {n:,}")
                 await jobs.emit(job, message=f"{label}: {why}; trying triangles")
                 r2 = await asyncio.to_thread(blender._run, ["retopo_geometry", str(src), str(out) + "_tri", str(n), str(it), str(kpb), "triangle"], 1800)
                 s2 = _retopo_summary(r2)
-                tri_ok = s2["outline_min"] >= 0.85 and (s2["surface_lost"] or 0) <= 0.03
-                if tri_ok or (bad_shape and s2["outline_min"] > s["outline_min"] and (s2["surface_lost"] or 0) <= (s["surface_lost"] or 0)):
+                tri_ok = s2["outline_min"] >= 0.85 and (s2["surface_lost"] or 0) <= 0.03 and (s2.get("holes") or 0) <= HOLES_MAX
+                if tri_ok or (bad_shape and s2["outline_min"] >= s["outline_min"] and (s2["surface_lost"] or 0) <= (s["surface_lost"] or 0)
+                              and (s2.get("holes") or 0) <= (s.get("holes") or 0)):
                     import shutil
                     shutil.rmtree(out, ignore_errors=True)
                     shutil.move(str(out) + "_tri", str(out))
@@ -674,14 +678,19 @@ def _retopo_summary(r: dict) -> dict:
     return {"faces": tp.get("faces"), "quads": tp.get("quads"), "triangles": tp.get("game_triangles"), "quad_ratio": tp.get("quad_ratio"),
             "quad_ok": bool(tp.get("quad_remesh")), "outline_kept": ok, "outline_min": min((ok.get(k) or 0) for k in ("front", "side", "top")) if ok else 0,
             "spikes": max((ok.get(k + "_outside") or 0) for k in ("front", "side", "top")) if ok else 0,
+            "holes": max((ok.get(k + "_holes") or 0) for k in ("front", "side", "top")) if ok else 0,
             "surface_lost": r.get("surface_lost"), "dimensions_before_m": r.get("dimensions_m"), "dimensions_after_m": r.get("dimensions_after_m"),
             "hollow_skin": bool((r.get("walls") or {}).get("thin_shell")), "seconds": r.get("seconds"), "fallback": r.get("fallback"),
             "topology": r.get("topology_requested")}
 
 
+HOLES_MAX = 0.003    # see-through holes (share of the source's outline, worst view) a retopo may open
+
+
 def _retopo_worst(per: dict) -> dict:
     vals = list(per.values())
     return {"outline_min_all": min(x["outline_min"] for x in vals), "surface_lost_max": max(x["surface_lost"] or 0 for x in vals),
+            "holes_max": max((x.get("holes") or 0) for x in vals),
             "spikes_max": max(x["spikes"] for x in vals), "faces_total": sum(x["faces"] or 0 for x in vals)}
 
 

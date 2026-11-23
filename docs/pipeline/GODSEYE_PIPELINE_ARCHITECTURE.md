@@ -490,6 +490,14 @@ Correction to §1 and earlier handoffs: **Hunyuan3D 2.1 PBR paint is not install
 - Picture masks get interior holes filled and are eroded at the outline (about 0.8% of the height).
 - Vertices outside every eroded mask first try the un-eroded one, then borrow the nearest shown vertex's picture position; the most-facing view is the last resort.
 
+**Closing Test B** (same day):
+- **`segment_body`** (process.py): the rig check's landmarks and joints come from `anim/blender_autorig.py`, whose dispatch now runs only as the main script. Each limb is cut by a plane at its root joint (neck, shoulder, hip), only inside a capsule around its bones and on its own side. Pieces beyond the plane that do not reach the limb's end stay with the torso. Cuts are capped flat (`_cap_cuts`), and the parts are named by anatomy.
+- **`outline_kept`** adds `*_holes`: source outline the new mesh does not cover but encloses on all four sides.
+- **`LocalRetopo`** treats holes above `HOLES_MAX` (0.3%) as a lost shape and tries triangles.
+- **`retopo_checks`** gates "see-through holes (worst view)".
+- **Watertight base:** remeshed finer (½, ⅓ voxel) when the base itself has holes.
+- **UI "Model versions":** every version with a model in one dropdown, with a 3D view, download, "Use this one" (approve) and "Join all parts" (parts-edit merge into a new version).
+
 ## 4. Batches
 
 | Batch | Delivers | Done when (tests) |

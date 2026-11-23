@@ -17,7 +17,14 @@
   - the runner hung on a restart (pipe inherited by the backend).
 - **Dates:** the Batch 9 docs said 24 Nov; the PC's date is 23 Nov, so they were corrected.
 
-**Next:** the Test B gaps (issues 51–53): a character-aware segmentation (skeleton-guided split, capped cuts), semantic parts (a model or the optional Tripo segmentation; ask before any download), and baking past a double-layered cape. Then run B again.
+**Closing Test B (same day, user's request):**
+- **Character segmentation along the skeleton** (`segment_body`, granularity "character"): head, torso, arms, legs, every cut capped flat; it passes every gate on the ranger.
+- **See-through holes** are measured (`outline_kept` `*_holes`) and gated in retopology (≤ 0.3%). Quads that open holes try triangles.
+- **The ranger's "damaged" look** (the user's screenshot) is holes through the retopologized cape (issue #56), now caught by the gate; no route fixes this cape yet.
+- **Model versions panel** (user's request): one card with a dropdown of every version holding a model (original AI mesh, repaired, retopologized, split, joined, textured, rigged, animated, exported). Each has a 3D view, a GLB download and "Use this one"; a split version has "Join all parts", which makes a new version. Nothing is overwritten.
+- **Texture colour rule:** one neutral material is not colour; only a hue or several different materials count.
+
+**Next (originally planned):** the Test B gaps (issues 51–53): a character-aware segmentation (skeleton-guided split, capped cuts), semantic parts (a model or the optional Tripo segmentation; ask before any download), and baking past a double-layered cape. Then run B again.
 
 ## Batch 9: export and engine paths (23 Nov 2026)
 

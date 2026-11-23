@@ -758,6 +758,15 @@ def outline_kept(ref_me, new_me, res=128):
         (a, _), (b, out_share) = occ(P), occ(Q)
         out[name] = round(float((a & b).sum() / max((a | b).sum(), 1)), 3)
         out[name + "_outside"] = round(out_share, 4)        # share of the new surface outside the reference's bounds (spikes)
+        # see-through holes: covered by the reference, not by the new mesh, and enclosed by the new mesh's outline (left, right, above
+        # and below). A voxel remesh of a thin cape kept a closed surface with tunnels through it: 0 open edges, outline 97.8%, but you
+        # could see the background through the cape (regression Test B, 23 Nov 2026)
+        uvP = np.clip(np.stack([(P[:, i] - lo[i]) / span[i], (P[:, j] - lo[j]) / span[j]], axis=1), 0, 1)
+        uvQ = np.clip(np.stack([(Q[:, i] - lo[i]) / span[i], (Q[:, j] - lo[j]) / span[j]], axis=1), 0, 1)
+        A2, B2 = _occupancy(uvP, 2 * res), _occupancy(uvQ, 2 * res)
+        enclosed = (np.maximum.accumulate(B2, axis=0) & np.maximum.accumulate(B2[::-1], axis=0)[::-1] &
+                    np.maximum.accumulate(B2, axis=1) & np.maximum.accumulate(B2[:, ::-1], axis=1)[:, ::-1])
+        out[name + "_holes"] = round(float((A2 & ~B2 & enclosed).sum() / max(A2.sum(), 1)), 4)
     return out
 
 
@@ -982,9 +991,12 @@ def project_views(hp, spec_path):
         np.minimum.at(zbuf, gj * G + gi, depth)
         visible = depth <= zbuf[gj * G + gi] + size_ * 0.015
         facing = np.clip(nrm @ cam, 0, 1)
-        w = (facing ** 3) * inside * visible
+        # a picture counts only for surfaces it faces within about 70 degrees: a grazing side view put its colours on the front of a
+        # generated cape that bulges outside the front picture's outline (regression Test B, 23 Nov 2026: grey patches on the cape)
+        steep = facing >= 0.35
+        w = (facing ** 3) * inside * visible * steep
         views.append({"name": name, "img": img, "sx": sx / W, "ty": ty / H,
-                      "w_raw": ((facing ** 3) * inside_raw * visible).astype(np.float64)})
+                      "w_raw": ((facing ** 3) * inside_raw * visible * steep).astype(np.float64)})
         weights.append(w.astype(np.float64))
         facings.append(facing)
         used.append(name)
@@ -2901,11 +2913,26 @@ def run_retopo(src, out_dir, target_faces, tex_size, smooth_iters, smooth_kpb, b
         if t0_ > 250_000:
             d = lp.modifiers.new("reduce", "DECIMATE"); d.ratio = 250_000 / t0_
             _apply_mod(lp, d)
-        lp.data.remesh_voxel_size = size / 220.0
-        lp.data.remesh_voxel_adaptivity = 0.0
-        _select_only([lp], lp)
-        bpy.ops.object.voxel_remesh()
-        actions.append(f"made a watertight base with a {size / 220.0 * 1000:.1f} mm voxel remesh")
+        # the watertight base: a voxel remesh. A sheet thinner than the voxel (a cape) tears into see-through holes, so the base is measured
+        # against the source and remeshed finer when it opened holes (regression Test B, 23 Nov 2026: 8.9 mm voxels tore a ranger's cape)
+        src_me = lp.data.copy()
+        # (tried 23 Nov 2026 and removed: a Solidify of the whole surface to thicken open sheets turned a mesh with 34,118 non-manifold
+        # edges into spikes; open sheets are better closed by the Repair stage first)
+        for div in (220.0, 440.0, 660.0):
+            if div > 220.0:
+                old_me = lp.data
+                lp.data = src_me.copy()
+                bpy.data.meshes.remove(old_me)
+            lp.data.remesh_voxel_size = size / div
+            lp.data.remesh_voxel_adaptivity = 0.0
+            _select_only([lp], lp)
+            bpy.ops.object.voxel_remesh()
+            okb = outline_kept(src_me, lp.data)
+            holes_b = max(okb[k + "_holes"] for k in ("front", "side", "top"))
+            actions.append(f"made a watertight base with a {size / div * 1000:.1f} mm voxel remesh (see-through holes {holes_b:.2%})")
+            if holes_b <= 0.002:
+                break
+        bpy.data.meshes.remove(src_me)
         quad_ok = True
         # QuadriFlow's pre-check rejects any edge shorter than 0.0001 units (an absolute size); a voxel remesh of a
         # 1 m model leaves a few of those. Remesh at 100 units across and scale back afterwards.
@@ -4206,6 +4233,146 @@ def run_pipeline_export(spec_path):
     rep.update({"seconds": round(time.time() - t0, 1), "warnings": warnings, "blender": bpy.app.version_string})
     emit(rep)
 
+
+# ------------------------------------------------------------------ character segmentation along the skeleton (closing regression Test B)
+BODY_PARTS = ["torso", "head", "left_arm", "right_arm", "left_leg", "right_leg"]
+
+
+def _face_components(bm, faces):
+    """Connected groups of the given faces (through shared edges whose both faces are in the set)."""
+    fset = set(faces)
+    seen, comps = set(), []
+    for f in faces:
+        if f in seen:
+            continue
+        stack, comp = [f], []
+        seen.add(f)
+        while stack:
+            g = stack.pop()
+            comp.append(g)
+            for e in g.edges:
+                for h in e.link_faces:
+                    if h is not g and h in fset and h not in seen:
+                        seen.add(h)
+                        stack.append(h)
+        comps.append(comp)
+    return comps
+
+
+def _seg_dist(p, a, b):
+    ab = b - a
+    t = 0.0 if ab.length_squared < 1e-12 else max(0.0, min(1.0, (p - a).dot(ab) / ab.length_squared))
+    return (p - (a + ab * t)).length
+
+
+def run_segment_body(src, out_dir, cfg_path):
+    """A biped character cut along its own skeleton (the rig check's landmarks and joints, anim/blender_autorig.py): the head at the neck,
+    each arm at its shoulder joint, each leg at the hip, every cut a plane across that limb only (inside a capsule around the limb's
+    bones, so a cape or a coat hanging nearby is not sliced off with it), then capped flat. Parts: head, torso, left / right arm, left /
+    right leg (the character's own left). The volume watershed cut characters at narrow necks only (regression Test B, 23 Nov 2026:
+    parts crossing 5.5-7.1 %, most open, the head inside the torso, both arms one part)."""
+    import time
+    t0 = time.time()
+    cfg = json.load(open(cfg_path, encoding="utf-8"))
+    os.makedirs(out_dir, exist_ok=True)
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app", "anim"))
+    import blender_autorig as BA
+    reset()
+    import_glb(src)
+    o = _one_object()
+    bm = bmesh.new(); bm.from_mesh(o.data)
+    size = float(max(o.dimensions)) or 1.0
+    bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=size * 1e-6)      # seams split by the GLB: one surface for connectivity
+    bm.to_mesh(o.data); bm.free(); o.data.update()
+    V, T = BA.mesh_arrays([o])
+    check, L = BA.landmarks(V, T)
+    if not (check["legs_found"] and check["arms_found"]):
+        raise RuntimeError("not a biped in a T- or A-pose (" + "; ".join(check["reasons"]) + "): use the volume segmentation")
+    J = BA.joints(V, L)
+    H, cx = L["H"], L["cx"]
+    left_sgn = 1.0 if L["facing"] == "-Y" else -1.0                     # the character's left is +X when it faces -Y
+    rep = {"mode": "segment_body", "cue": "skeleton: each limb cut at its root joint (rig check landmarks), caps flat", "rig_check": check,
+           "joints": {k: [round(c, 4) for c in v] for k, v in J.items()}}
+    arm_r = max(1.6 * max(a["thickness_m"] for a in L["arms"].values()), 0.04 * H)
+    limbs = [("head", [J["Neck"], J["Head"], J["HeadTop_End"]], J["Neck"].lerp(J["Head"], 0.55), (J["HeadTop_End"] - J["Neck"]).normalized(),
+              J["HeadTop_End"], 0.16 * H, 0.0)]
+    for side, sgn in (("left", left_sgn), ("right", -left_sgn)):
+        S = "Left" if side == "left" else "Right"
+        if f"{S}Arm" in J:
+            limbs.append((f"{side}_arm", [J[f"{S}Arm"], J[f"{S}ForeArm"], J[f"{S}Hand"], J[f"{S}HandTip_End"]], J[f"{S}Arm"],
+                          (J[f"{S}ForeArm"] - J[f"{S}Arm"]).normalized(), J[f"{S}HandTip_End"], arm_r, sgn))
+        if f"{S}UpLeg" in J:
+            limbs.append((f"{side}_leg", [J[f"{S}UpLeg"], J[f"{S}Leg"], J[f"{S}Foot"], J[f"{S}Toe_End"]],
+                          Vector((J[f"{S}UpLeg"].x, J[f"{S}UpLeg"].y, L["crotch_z"])), (J[f"{S}Leg"] - J[f"{S}UpLeg"]).normalized(),
+                          J[f"{S}Foot"], 0.14 * H, sgn))
+    label = {}                                                          # face index -> part index (torso when absent)
+    cuts = {}
+    for name, chain, pco, pno, end, rad, sgn in limbs:
+        bm = bmesh.new(); bm.from_mesh(o.data)
+        bm.faces.ensure_lookup_table()
+
+        def near(f, r=rad):
+            c = f.calc_center_median()
+            return min(_seg_dist(c, chain[i], chain[i + 1]) for i in range(len(chain) - 1)) <= r and \
+                (sgn == 0 or (c.x - cx) * sgn > 0)
+        before = len(bm.faces)
+        region = [f for f in bm.faces if f.index not in label and near(f, rad * 1.15)]
+        geom = list({v for f in region for v in f.verts}) + list({e for f in region for e in f.edges}) + region
+        if region:
+            bmesh.ops.bisect_plane(bm, geom=geom, plane_co=pco, plane_no=pno)
+        bm.faces.index_update()                     # new faces from the cut get the indices to_mesh will give them (appended)
+        bm.faces.ensure_lookup_table()
+        # faces made by the bisect keep the old labels of the faces they came from (bisect splits faces in place, new ones at the end)
+        bm.to_mesh(o.data); o.data.update()
+        bm.faces.ensure_lookup_table()
+        cand = [f for f in bm.faces if f.index not in label and near(f) and (f.calc_center_median() - pco).dot(pno) > 0]
+        comps = _face_components(bm, cand)
+        if not comps:
+            warnings.append(f"{name}: nothing found beyond its root joint")
+            bm.free()
+            continue
+        best = min(comps, key=lambda cmp: min((f.calc_center_median() - end).length for f in cmp))
+        idx = BODY_PARTS.index(name)
+        for f in best:
+            label[f.index] = idx
+        cuts[name] = {"faces": len(best), "cut_at": [round(c, 4) for c in pco], "normal": [round(c, 3) for c in pno],
+                      "faces_added_by_cut": len(bm.faces) - before, "other_pieces_left_with_torso": len(comps) - 1}
+        bm.free()
+    rep["cuts"] = cuts
+    m = o.data
+    comp = np.array([label.get(i, 0) for i in range(len(m.polygons))], dtype=np.int64)
+    present = sorted(set(comp.tolist()))
+    remap = {old: new for new, old in enumerate(present)}
+    comp = np.array([remap[c] for c in comp], dtype=np.int64)
+    names = [BODY_PARTS[old] for old in present]
+    ls, lt, area, pid, li = _poly_loops(m)
+    total_area = float(area.sum())
+    pieces = split_parts(o, comp, len(present))
+    before = {}
+    for i, pc in enumerate(pieces):
+        pc.name = names[i]; pc.data.name = names[i]
+        bmx = bmesh.new(); bmx.from_mesh(pc.data); before[pc.name] = sum(f.calc_area() for f in bmx.faces); bmx.free()
+    nfaces = {pc.name: len(pc.data.polygons) for pc in pieces}
+    caps = _cap_cuts(pieces) if cfg.get("cap", True) else {}
+    for pc in pieces:
+        _tag_caps(pc, nfaces[pc.name])
+    info = [{"label_name": names[i]} for i in range(len(pieces))]
+    root = build_hierarchy("parts", pieces, info, [pc.name for pc in pieces])
+    rep["parts"] = _part_measures(pieces)
+    for p in rep["parts"]:
+        p["caps"] = caps.get(p["name"])
+        p["area_share"] = round(before.get(p["name"], 0) / total_area, 4) if total_area else 0.0
+    rep["surface_area_m2"] = {"input": round(total_area, 6), "parts_without_caps": round(sum(before.values()), 6)}
+    rep["granularity"] = "character"
+    try:
+        rep["sheet"] = render_parts_sheet(pieces, out_dir)
+    except Exception as e:  # noqa
+        warnings.append(f"parts sheet not rendered: {e}")
+    _export_parts(root, pieces, out_dir)
+    rep["seconds"] = round(time.time() - t0, 1)
+    rep["warnings"] = warnings
+    emit(rep)
+
 # camera position (direction from the model centre) and image-up for the six reference views; the model's front faces -Y
 # (as preview_front). They match the 3D Reference Studio's view pictures: left = camera at the object's left (+X) with its front
 # pointing image-left, top = looking down with the front at the image bottom, bottom = looking up with the front at the image top.
@@ -5389,13 +5556,19 @@ def run_texture_bake(src, target, out_dir, cfg_path):
             own = "texture"
     if own == "none" and getattr(hp.data, "color_attributes", None) and len(hp.data.color_attributes):
         own = "vertex colours"
-    if own == "none":                              # plain material colours (not Blender's default grey) are colours too
+    if own == "none":
+        # plain material colours count when they carry colour: a hue, or several materials that differ. One neutral grey / white material
+        # is glTF's default on a shape-only mesh, not colour (the ranger's Hunyuan3D mesh: counted as coloured, baked grey again)
+        cols = []
         for s in hp.material_slots:
             mt = s.material
             bsdf = next((n for n in mt.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None) if mt and mt.use_nodes else None
-            if bsdf and not bsdf.inputs["Base Color"].is_linked and \
-                    max(abs(a - b) for a, b in zip(bsdf.inputs["Base Color"].default_value[:3], (0.8, 0.8, 0.8))) > 0.02:
-                own = "material colours"
+            if bsdf and not bsdf.inputs["Base Color"].is_linked:
+                cols.append(tuple(bsdf.inputs["Base Color"].default_value[:3]))
+        hued = any(max(c) - min(c) > 0.05 for c in cols)
+        differ = any(max(abs(a - b) for a, b in zip(c, cols[0])) > 0.05 for c in cols[1:])
+        if hued or differ:
+            own = "material colours"
     rep["source_colours"] = own
     want = cfg.get("colors") or "auto"
     views = {k: p for k, p in (cfg.get("views") or {}).items() if p and os.path.isfile(p)}
@@ -5634,6 +5807,15 @@ try:
         run_uv(argv[1], argv[2], argv[3])
     elif mode == "combine_parts":
         run_combine_parts(argv[1], argv[2])
+    elif mode == "views_preview":                 # diagnosis: the source with the reference views projected, before any bake
+        reset(); import_glb(argv[1]); _hp = _one_object()
+        _r = project_views(_hp, argv[2])
+        activate_base_colour_nodes([_hp])
+        for _v in ("front", "back", "left", "right"):
+            _render_side([_hp], _v, os.path.join(argv[3], f"proj_{_v}.png"))
+        emit(_r)
+    elif mode == "segment_body":
+        run_segment_body(argv[1], argv[2], argv[3])
     elif mode == "pipeline_export":
         run_pipeline_export(argv[1])
     elif mode == "texture_bake":

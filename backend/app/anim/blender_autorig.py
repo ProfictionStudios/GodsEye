@@ -676,11 +676,12 @@ def rigcheck():
     return rep
 
 
-try:
-    res.update({"rigcheck": rigcheck, "autorig": autorig, "rigtest": rigtest, "animcheck": animcheck}[mode]())
-    res["done"] = True
-except Exception as e:  # noqa
-    res["error"] = f"{type(e).__name__}: {e}"
-    res["trace"] = traceback.format_exc()[-2000:]
-res["warnings"] = warnings + (res.get("warnings") or [])
-json.dump(res, open(out, "w", encoding="utf-8"))
+if __name__ == "__main__":        # process.py imports this file for landmarks() and joints() (the character segmentation)
+    try:
+        res.update({"rigcheck": rigcheck, "autorig": autorig, "rigtest": rigtest, "animcheck": animcheck}[mode]())
+        res["done"] = True
+    except Exception as e:  # noqa
+        res["error"] = f"{type(e).__name__}: {e}"
+        res["trace"] = traceback.format_exc()[-2000:]
+    res["warnings"] = warnings + (res.get("warnings") or [])
+    json.dump(res, open(out, "w", encoding="utf-8"))

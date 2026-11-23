@@ -4,7 +4,10 @@
 
 | Test | Where | Result |
 |---|---|---|
-| Backend suite | `backend/tests` | **244 passed** (42 pipeline tests) |
+| Backend suite | `backend/tests` | **246 passed** (44 pipeline tests), after closing work on Test B |
+| Retopo checks refuse see-through holes (a cape with tunnels: outline 98%, closed, still refused); versions made before the measure get no such check | test | Pass |
+| Character segmentation on the unrigged CC0 mannequin: head, torso, left/right arm, left/right leg; ≥ 5 of 6 closed (the mannequin's overlapping neck ring leaves the head with 2 open edges); symmetric arm and leg shares; crossings at most the source's own + 5% | test (real Blender) | Pass |
+| Browser: Model versions panel on the ranger. The dropdown lists all 28 versions with a model (original AI mesh, repaired, retopo, parts, UV, textured, rigged, animated, exported) with their state; the 3D view, Download GLB and "Use this one" work | built-in browser | Pass |
 | Texture checks: a texture with no colour source fails its gate; the painted dumbbell's material colours count as its own (auto uses them) | test | Pass |
 | **Regression A–G** (the brief's acceptance tests) | live, this PC | **A, C, D, E, F, G pass; B not passed** (segmentation fail; hair and eyes not available; texture partial). Full table: [GODSEYE_REGRESSION.md](GODSEYE_REGRESSION.md); every value: [evidence/regression_2026-11-23.json](evidence/regression_2026-11-23.json) |
 

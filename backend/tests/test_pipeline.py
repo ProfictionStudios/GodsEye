@@ -1256,3 +1256,34 @@ def test_export_of_a_rigged_animated_character_keeps_skeleton_and_clip(tmp_path,
     # an engine package with LODs and collision is for static meshes: refused for the rigged character
     bad = asyncio.run(runner.start(p["id"], "export", override=True, settings={"formats": ["fbx"], "engine": "unreal5"}))
     assert bad["state"] == S.RETRY and "static meshes" in bad["error"]
+
+
+# ------------------------------------------------------------------ Batch 10, closing Test B: see-through holes, segmentation along the skeleton
+def test_retopo_checks_refuse_see_through_holes():
+    good = {"outline_min_all": 0.98, "surface_lost_max": 0.005, "spikes_max": 0.0, "holes_max": 0.001, "faces_total": 5000, "budget": 6000,
+            "topology": "quad", "quad_ratio": 1.0, "dimensions_before_m": [1, 1, 1], "dimensions_after_m": [1, 1, 1]}
+    assert all(c["passed"] for c in validators.retopo_checks(good) if c["gate"])
+    holed = {c["name"] for c in validators.retopo_checks({**good, "holes_max": 0.0035}) if c["gate"] and not c["passed"]}
+    assert holed == {"see-through holes (worst view)"}                     # a cape with tunnels: outline 98%, closed, still refused
+    assert not any(c["name"].startswith("see-through") for c in validators.retopo_checks({k: v for k, v in good.items() if k != "holes_max"}))
+
+
+@human
+def test_character_segmentation_cuts_head_arms_legs_into_closed_parts(tmp_path):
+    from app import blender as bl
+    (tmp_path / "cfg.json").write_text("{}")
+    src = _unrigged_human(tmp_path)
+    src_x = (validators.inspect_file(src).get("self_intersections") or {}).get("share", 0)   # the mannequin's rings sit inside its limbs
+    r = bl._run(["segment_body", str(src), str(tmp_path / "out"), str(tmp_path / "cfg.json")], 900)
+    parts = {p["name"]: p for p in r["parts"]}
+    assert set(parts) == {"torso", "head", "left_arm", "right_arm", "left_leg", "right_leg"}
+    # the mannequin is built from separate overlapping pieces (a neck ring): a cut through overlapping shells cannot always be capped
+    # cleanly, so at least 5 of the 6 parts are closed volumes and none has more than a few open edges
+    assert sum(p["closed"] for p in parts.values()) >= 5, {n: (p["open_edges"], p["non_manifold_edges"]) for n, p in parts.items()}
+    assert all(p["open_edges"] <= 4 for p in parts.values())
+    assert parts["torso"]["area_share"] > max(p["area_share"] for n, p in parts.items() if n != "torso")
+    assert abs(parts["left_arm"]["area_share"] - parts["right_arm"]["area_share"]) < 0.02           # a symmetric body: symmetric cuts
+    assert abs(parts["left_leg"]["area_share"] - parts["right_leg"]["area_share"]) < 0.02
+    rep = validators.inspect_file(tmp_path / "out" / "parts.glb")
+    assert (rep.get("self_intersections") or {}).get("share", 1) <= src_x + 0.05, (src_x, rep.get("self_intersections"))   # the cuts add little
+    assert {"parts.glb"} <= {f.name for f in (tmp_path / "out").iterdir()} and len(list((tmp_path / "out" / "parts").glob("*.glb"))) == 6

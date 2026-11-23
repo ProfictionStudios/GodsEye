@@ -71,6 +71,16 @@ To run it again: `cd backend; .venv\Scripts\python.exe scripts\pipeline_regressi
 5. **Result 2: front 3.8, back 3.9, right 6.9, left 13.5; median 6.9 (pass on the measured rule).**
 6. **Visual review: partial.** The front render still has light patches on the right half of the cape. The HD source has 34,049 non-manifold edges (a double-layered cape), and the bake takes the wrong layer there (issue #53).
 
+### B after the fixes (same day)
+
+| Item | Before | After |
+|---|---|---|
+| Correct segmentation | Fail (volume watershed: parts crossing 5.5–7.1%, 7 of 9 open, head inside the torso) | **Partial.** The new character segmentation (`segment_body`, granularity "character") cuts along the skeleton: head, torso, left/right arm, left/right leg. Every gate passed (run `3110556ba7374afe`, crossings 4.46%); 5 of 6 parts are closed volumes, and the right arm has 1 non-manifold edge |
+| Texture consistency | Partial | **Partial, cause found.** The "cape patches" are **holes through the game mesh**, not texture: on a red background they show red. Retopology turned the cape (in the HD mesh, a tangle with 34,049 non-manifold edges) into a closed surface with tunnels: 0 open edges and 97.8% outline, so no check saw it |
+| Mesh intact after retopology | not measured | **Fail.** New measure and gate: see-through holes (worst view) ≤ 0.3%, plus a triangle fallback when quads open holes. This ranger: 0.35% at 12,000 quads, 0.54% at 24,000, 0.36% at 40,000, 0.9% as triangles. A repair first was rolled back (15,044 open edges). The gate now refuses the damaged mesh instead of passing it |
+
+**Test B is still not passed.** The ranger's generated cape cannot yet be made into a game mesh without holes. Hair, eyes and eyebrows as separate parts are still not available.
+
 ## C. Existing defective mesh: the hollow-skin rock (`rock_formation`, the generator's source)
 
 | Item | Verdict | Measured |
