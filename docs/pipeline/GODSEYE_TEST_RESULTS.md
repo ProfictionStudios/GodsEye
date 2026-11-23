@@ -1,5 +1,34 @@
 # Test results
 
+## Batch 9 (24 Nov 2026)
+
+| Test | Where | Result |
+|---|---|---|
+| Backend suite | `backend/tests` | **244 passed** (42 pipeline tests). The old "unbuilt stage" test now checks a provider that cannot run here (Smart Mesh, Tripo off): blocked, never switched. Every stage has a provider since this batch |
+| Export checks compare only what each format carries: an FBX with another clip name and 2/3 maps passes (maps reported); a GLB missing bones and its clip fails; a USD 100× too big fails; a write error and an engine check with problems fail; nothing exported fails | test | Pass |
+| Real Blender, painted dumbbell: export blocked until a texture set is approved (the spec asks for textures) → all 7 formats with the Unreal preset → every format read back matches; STL read back from millimetres at the same size; `T_Painted_BC/N` written; GLB stored once as the version's mesh → a new texture set makes the export stale (kept) | test | Pass |
+| Real Blender, mannequin rigged (6/6) and animated (stand-in motion): GLB, FBX, USD and .blend each come back with 22 bones, 1 skinned mesh and the clip; a static copy has no bones; an engine package for the rigged character is refused ("static meshes") | test | Pass |
+
+### Live on the real backend: "Adventurer (Batch 8 live)" `ba2dea0ffa814c4c`
+The walk (animation v1) was approved by the assistant as the test operator, labelled "Batch 9 live test", so that exporting a clip could be tested live.
+
+| Export | Result |
+|---|---|
+| v1: animation v1, all 7 formats, Unity preset | 12 s. Every format matches: 22,350 triangles, 0.891 × 0.200 × 0.891 m; GLB, glTF, USD and .blend 3/3 maps, 22 bones, the 95-frame clip; FBX the same with 2/3 maps; OBJ 2/3 maps; STL geometry. Unity textures written |
+| v2: static copy, Unreal Engine 5 package with the engine check | 51 s, **passed**. Unreal 5.8.3 read back `SM_Adventurer` with 4 LODs (22,350 / 11,174 / 5,586 / 2,682 triangles), 5 convex collision pieces, bounds 20.0 × 89.1 × 89.1 cm, material `M_Adventurer` with `T_Adventurer_BC/N/ORM` |
+| v3: static copy, Unity URP package with the engine check | **Failed in Unity**: the model's material came in as Standard with no maps. The package maps a material called `game_material`; the pipeline's is `pipeline_texture`. Kept as a failed version |
+| v4 (retry, after naming the material `game_material`) | 57 s, **passed**. Unity 6000.6.4 (headless): URP Lit material with its maps, an LOD Group with 4 levels, 5 colliders |
+
+**Browser check:**
+- The Export row shows the formats, preset, name, "static copy (no rig)" and the engine options. The engine note appears for the rigged character.
+- EXPORT is disabled while an export runs.
+- Export v1 shows 9 download buttons and the read-back table (source and 7 formats).
+
+### Not verified in Batch 9
+- Unity HDRP was not run live (URP was).
+- Rigged characters in Unity or Unreal: their FBX is read back in Blender only; no engine check for skeletal meshes yet.
+- USD in an engine or in another program.
+
 ## Batch 8 (23 Nov 2026)
 
 | Test | Where | Result |

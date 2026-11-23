@@ -3929,6 +3929,235 @@ def run_export_pack(spec_path):
     emit(rep)
 
 
+
+# ------------------------------------------------------------------ asset pipeline export (Batch 9)
+PIPE_FBX = {   # the Anim Studio's engine presets (anim/blender_mocap.py), used for static and rigged assets alike
+    "unity": dict(apply_unit_scale=True, apply_scale_options="FBX_SCALE_ALL", axis_forward="-Z", axis_up="Y", use_armature_deform_only=True,
+                  bake_anim_simplify_factor=0.0),
+    "unreal": dict(apply_unit_scale=True, apply_scale_options="FBX_SCALE_UNITS", axis_forward="-Z", axis_up="Y", use_armature_deform_only=True,
+                   bake_anim_simplify_factor=0.0),
+    "blender": dict(bake_anim_simplify_factor=1.0),
+    "generic": dict(),
+}
+PIPE_FORMATS = ("glb", "gltf", "fbx", "obj", "stl", "usd", "blend")
+
+
+def _op_kw(op, **kw):
+    """Only the keyword arguments this Blender's operator knows (exporter options differ between versions)."""
+    known = {p.identifier for p in op.get_rna_type().properties}
+    return {k: v for k, v in kw.items() if k in known}
+
+
+def _pe_drop_bone_shapes():
+    shapes = {pb.custom_shape for a in bpy.context.scene.objects if a.type == "ARMATURE" for pb in a.pose.bones if pb.custom_shape}
+    for s in shapes:
+        bpy.data.objects.remove(s, do_unlink=True)
+
+
+def _pe_stats():
+    """What a scene holds, measured the same way for the source and every re-imported file (rest positions, not a posed frame)."""
+    objs = list(bpy.context.scene.objects)
+    ms = [o for o in objs if o.type == "MESH"]
+    arms = [o for o in objs if o.type == "ARMATURE"]
+    pts = []
+    for o in ms:
+        co = np.empty(len(o.data.vertices) * 3); o.data.vertices.foreach_get("co", co)
+        if len(co):
+            mw = np.array(o.matrix_world)
+            pts.append(co.reshape(-1, 3) @ mw[:3, :3].T + mw[:3, 3])
+    P = np.concatenate(pts) if pts else np.zeros((0, 3))
+    mats = sorted({s.material.name for o in ms for s in o.material_slots if s.material})
+    imgs = set()
+    for o in ms:
+        for s in o.material_slots:
+            m = s.material
+            if m and m.use_nodes:
+                imgs |= {n.image.name for n in m.node_tree.nodes if n.type == "TEX_IMAGE" and n.image}
+    bones = sorted({b.name for a in arms for b in a.data.bones})
+    clips = [{"name": a.name, "frames": int(round(a.frame_range[1] - a.frame_range[0])) + 1} for a in bpy.data.actions
+             if a.frame_range[1] > a.frame_range[0]]
+    return {"meshes": len(ms), "triangles": int(sum(_tri_count(o) for o in ms)), "vertices": int(sum(len(o.data.vertices) for o in ms)),
+            "size_m": [round(float(x), 5) for x in (P.max(0) - P.min(0))] if len(P) else [0, 0, 0], "materials": len(mats),
+            "material_names": mats[:20], "images": len(imgs), "bones": len(bones), "bone_names": bones[:300], "armatures": len(arms),
+            "skinned_meshes": sum(1 for o in ms if any(m.type == "ARMATURE" for m in o.modifiers)), "clips": clips[:50]}
+
+
+def _pe_write(fmt, path, preset, has_arm, has_anim):
+    bpy.ops.object.select_all(action="SELECT")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if fmt in ("glb", "gltf"):
+        op = bpy.ops.export_scene.gltf
+        op(**_op_kw(op, filepath=path, export_format="GLB" if fmt == "glb" else "GLTF_SEPARATE", use_selection=False, export_animations=has_anim,
+                    export_skins=has_arm, export_yup=True, export_materials="EXPORT", export_image_format="AUTO", export_texcoords=True,
+                    export_normals=True))
+    elif fmt == "fbx":
+        kw = dict(filepath=path, use_selection=False, object_types={"ARMATURE", "MESH", "EMPTY"}, mesh_smooth_type="FACE", add_leaf_bones=False,
+                  bake_anim=has_anim, bake_anim_use_all_actions=True, bake_anim_use_nla_strips=False, path_mode="COPY", embed_textures=True)
+        kw.update(PIPE_FBX.get(preset, PIPE_FBX["generic"]))
+        if preset == "unity" and not has_arm:     # static: the axis change baked into the data, so Unity shows no -90 degree root rotation
+            kw["bake_space_transform"] = True
+        bpy.ops.export_scene.fbx(**kw)
+    elif fmt == "obj":
+        # textures that exist only inside the imported GLB have no file for the MTL to point at: write them next to the OBJ first
+        tdir = os.path.join(os.path.dirname(path), "textures")
+        os.makedirs(tdir, exist_ok=True)
+        for img in {n.image for o in meshes() for s in o.material_slots if s.material and s.material.use_nodes
+                    for n in s.material.node_tree.nodes if n.type == "TEX_IMAGE" and n.image}:
+            if img.packed_file or not os.path.isfile(bpy.path.abspath(img.filepath or "")):
+                safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in img.name)[:60] or "texture"
+                img.filepath_raw = os.path.join(tdir, safe + ".png")
+                img.file_format = "PNG"
+                img.save()
+                if img.packed_file:
+                    img.unpack(method="REMOVE")
+        op = bpy.ops.wm.obj_export
+        op(**_op_kw(op, filepath=path, export_selected_objects=False, apply_modifiers=False, export_materials=True, path_mode="RELATIVE",
+                    export_triangulated_mesh=False))
+    elif fmt == "stl":                            # 3D print: millimetres, the rest pose
+        op = bpy.ops.wm.stl_export
+        op(**_op_kw(op, filepath=path, export_selected_objects=False, apply_modifiers=False, global_scale=1000.0, ascii_format=False))
+    elif fmt == "usd":
+        op = bpy.ops.wm.usd_export
+        op(**_op_kw(op, filepath=path, selected_objects_only=False, export_materials=True, export_textures=True, export_animation=has_anim,
+                    export_armatures=has_arm, export_skins=has_arm))
+    elif fmt == "blend":
+        try:
+            bpy.ops.file.pack_all()
+        except RuntimeError as e:
+            warnings.append(f"packing textures into the .blend: {e}")
+        bpy.ops.wm.save_as_mainfile(filepath=path, copy=True, compress=True)
+    else:
+        raise ValueError(f"unknown format {fmt}")
+
+
+def _pe_reimport(path, fmt):
+    reset()
+    if fmt in ("glb", "gltf"):
+        bpy.ops.import_scene.gltf(filepath=path)
+    elif fmt == "fbx":
+        bpy.ops.import_scene.fbx(filepath=path)
+    elif fmt == "obj":
+        bpy.ops.wm.obj_import(filepath=path)
+    elif fmt == "stl":
+        op = bpy.ops.wm.stl_import
+        op(**_op_kw(op, filepath=path, global_scale=0.001))           # back from millimetres
+    elif fmt == "usd":
+        bpy.ops.wm.usd_import(filepath=path)
+    elif fmt == "blend":
+        bpy.ops.wm.open_mainfile(filepath=path)
+    _pe_drop_bone_shapes()
+    return _pe_stats()
+
+
+def run_pipeline_export(spec_path):
+    """The pipeline's export stage: the approved asset (animation file, else rig, else textured mesh, else mesh) written in the chosen
+    formats with an engine preset, then every file imported again and measured the same way as the source (Test G: size, triangles,
+    materials, maps, skeleton, clips). spec: src, materials_from, out_dir, name, formats, preset, static, studio_blend."""
+    import time
+    t0 = time.time()
+    spec = json.load(open(spec_path, encoding="utf-8"))
+    out, name, preset = spec["out_dir"], spec["name"], spec.get("preset") or "generic"
+    os.makedirs(out, exist_ok=True)
+    rep = {"mode": "pipeline_export", "preset": preset, "files": {}, "reimport": {}, "errors": {}}
+    reset()
+    mats_from = None
+    if spec.get("materials_from"):
+        bpy.ops.import_scene.gltf(filepath=spec["materials_from"])
+        _pe_drop_bone_shapes()
+        mobjs = meshes()
+        mats_from = ([s.material for o in mobjs for s in o.material_slots if s.material], int(sum(_tri_count(o) for o in mobjs)))
+        for m in mats_from[0]:
+            m.use_fake_user = True
+        for o in list(bpy.context.scene.objects):
+            bpy.data.objects.remove(o, do_unlink=True)
+    bpy.ops.import_scene.gltf(filepath=spec["src"])
+    _pe_drop_bone_shapes()
+    ms = meshes()
+    if mats_from:
+        mats, tris = mats_from
+        here = int(sum(_tri_count(o) for o in ms))
+        if mats and here == tris:
+            for o in ms:
+                o.data.materials.clear()
+                o.data.materials.append(mats[0])
+            rep["materials_from"] = {"file": os.path.basename(spec["materials_from"]), "material": mats[0].name}
+        else:
+            warnings.append(f"the current texture set was not applied: its mesh has {tris:,} triangles, the export source {here:,}")
+    arms = [o for o in bpy.context.scene.objects if o.type == "ARMATURE"]
+    if spec.get("static") and arms:                # a static copy of a rigged asset: the rest pose, no skeleton, no clips
+        for o in ms:
+            mw = o.matrix_world.copy()
+            for m in [m for m in o.modifiers if m.type == "ARMATURE"]:
+                o.modifiers.remove(m)
+            o.parent = None
+            o.matrix_world = mw
+            o.vertex_groups.clear()
+        for a in arms:
+            bpy.data.objects.remove(a, do_unlink=True)
+        for act in list(bpy.data.actions):
+            bpy.data.actions.remove(act)
+        for o in [o for o in bpy.context.scene.objects if o.type == "EMPTY"]:
+            bpy.data.objects.remove(o, do_unlink=True)
+        arms = []
+        rep["made_static"] = True
+    has_arm, has_anim = bool(arms), bool(arms) and any(a.frame_range[1] > a.frame_range[0] for a in bpy.data.actions)
+    if arms:                                        # measured and written from the clips' first frame
+        bpy.context.scene.frame_set(int(min((a.frame_range[0] for a in bpy.data.actions), default=1)))
+    rep["source"] = _pe_stats()
+    rep["rigged"], rep["animated"] = has_arm, has_anim
+    paths = {"glb": f"{name}.glb", "gltf": f"gltf/{name}.gltf", "fbx": f"{name}.fbx", "obj": f"obj/{name}.obj", "stl": f"{name}_mm.stl",
+             "usd": f"usd/{name}.usdc", "blend": f"{name}.blend"}
+    written = []
+    for fmt in [f for f in spec.get("formats") or [] if f in PIPE_FORMATS and f != "blend"] + (["blend"] if "blend" in (spec.get("formats") or []) else []):
+        p = os.path.join(out, paths[fmt])
+        try:
+            _pe_write(fmt, p, preset, has_arm, has_anim)
+            rep["files"][fmt] = paths[fmt]
+            written.append((fmt, p))
+        except Exception as e:  # noqa
+            rep["errors"][fmt] = f"{type(e).__name__}: {e}"[:400]
+    if spec.get("studio_blend") and not has_arm:
+        # the Export Studio's model.blend: one root object marked ge_root, the parts under it in order (process.py scene_parts)
+        # the Unity package maps the model's material by the library's name, "game_material", to its own URP / HDRP material
+        # (unitypkg.model_meta externalObjects); a pipeline texture set's material is called pipeline_texture (seen 24 Nov 2026: Unity
+        # imported it as a Standard material with no textures)
+        used = []
+        for o in meshes():
+            for s in o.material_slots:
+                if s.material and s.material not in used:
+                    used.append(s.material)
+        if used:
+            used[0].name = "game_material"
+            if len(used) > 1:
+                warnings.append(f"the engine package maps one material; {len(used) - 1} other material(s) keep their own names")
+        root = _link(bpy.data.objects.new(name, None))
+        root["ge_root"] = True
+        for i, o in enumerate(sorted(meshes(), key=lambda o: o.name)):
+            mw = o.matrix_world.copy()
+            o.parent = root
+            o.matrix_world = mw
+            o["ge_index"] = i
+        try:
+            bpy.ops.file.pack_all()
+        except RuntimeError:
+            pass
+        os.makedirs(os.path.dirname(spec["studio_blend"]), exist_ok=True)
+        bpy.ops.wm.save_as_mainfile(filepath=spec["studio_blend"], copy=True)
+        rep["studio_blend"] = spec["studio_blend"]
+    for fmt, p in written:
+        try:
+            rep["reimport"][fmt] = _pe_reimport(p, fmt)
+        except Exception as e:  # noqa
+            rep["reimport"][fmt] = {"error": f"{type(e).__name__}: {e}"[:400]}
+    for fmt, rel in rep["files"].items():
+        top = os.path.join(out, os.path.dirname(rel)) if "/" in rel else os.path.join(out, rel)
+        if os.path.isdir(top):
+            rep.setdefault("bytes", {})[fmt] = sum(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(top) for f in fs)
+        else:
+            rep.setdefault("bytes", {})[fmt] = os.path.getsize(top)
+    rep.update({"seconds": round(time.time() - t0, 1), "warnings": warnings, "blender": bpy.app.version_string})
+    emit(rep)
+
 # camera position (direction from the model centre) and image-up for the six reference views; the model's front faces -Y
 # (as preview_front). They match the 3D Reference Studio's view pictures: left = camera at the object's left (+X) with its front
 # pointing image-left, top = looking down with the front at the image bottom, bottom = looking up with the front at the image top.
@@ -5320,6 +5549,8 @@ try:
         run_uv(argv[1], argv[2], argv[3])
     elif mode == "combine_parts":
         run_combine_parts(argv[1], argv[2])
+    elif mode == "pipeline_export":
+        run_pipeline_export(argv[1])
     elif mode == "texture_bake":
         run_texture_bake(argv[1], argv[2], argv[3], argv[4])
     elif mode == "render_side":

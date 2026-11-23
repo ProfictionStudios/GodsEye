@@ -256,6 +256,15 @@ def resolve_inputs(pid: str, stage: str, explicit: list[str] | None = None) -> t
             problems.append(f"no {g} yet")
         else:
             vin.append(nv)
+    sp = spec(pid) or {}
+    for g in st.uses:
+        cur = current(pid, g)
+        if cur and not cur["stale"] and passed(cur["id"]):
+            vin.append(cur)
+        elif g == "texture" and (sp.get("texture") or "pbr") != "none":
+            problems.append("the spec asks for textures: approve a texture set first (or override to export without)")
+        elif g == "rig" and sp.get("rig"):
+            problems.append("the spec asks for a rig: approve a rig first (or override to export without)")
     return vin, problems
 
 

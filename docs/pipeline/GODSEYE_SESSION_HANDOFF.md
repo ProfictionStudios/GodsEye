@@ -67,12 +67,26 @@ Batch 8 is done (architecture §3.13).
 - Animation from MoMask, Anim Studio motions or Tripo presets, measured over its frames.
 - Live character: "Adventurer (Batch 8 live)" `ba2dea0ffa814c4c`. Its animation v1 waits for the user's approval.
 
-Start **Batch 9** (export and engine paths; architecture §4, Test G):
-1. An export stage that takes the approved geometry, plus the texture set, rig and animation when the asset has them.
-2. Formats GLB, glTF, FBX, OBJ and STL, with Unity, Unreal and Blender presets. Reuse `anim/blender_mocap.py` `export` (it re-imports every file) and `jobs.py`'s Unity and Blender hand-off (`studio.handoff_text`).
-3. Re-import every exported file and compare it with its source (Test G): dimensions, triangles, materials, maps, hierarchy, skeleton and clips.
-4. Export versions tied to their inputs, so a new texture, rig or animation makes them stale.
+Batch 9 is done (architecture §3.14).
+- The export stage (`blender_export`) writes 7 formats with Unity, Unreal, Blender or generic presets.
+- Test G reads every file back and compares it with the asset.
+- Static engine packages reuse the Export Studio (`exportstudio.export()`). Live, the Unreal 5.8 and Unity 6000.6 URP checks passed.
 
-Test assets: the adventurer (rigged and animated), the rock and the fan (static, textured).
+Start **Batch 10**: the end-to-end regression on this PC. These are the brief's acceptance tests (PART 10):
+- **A, static object:** generate a product or furniture object. Check that it resembles the references, with no unintended holes, missing regions or loose fragments, correct proportions, a valid mesh, correct UVs, complete textures and a correct export.
+- **B, character:** generate a character from consistent references. Check:
+  - body and head complete;
+  - hair as its own component, and eyes and eyebrows as independent geometry, where requested (pending issue #24: no semantic segmentation);
+  - hands and limbs intact;
+  - correct segmentation, a valid rig, working joint deformation, consistent textures.
+- **C, existing defective mesh:** passed live in Batch 4. Run again: defects detected, original kept, the right repair chosen and measured, a failed repair falls back, and no texture is made before approval.
+- **D, resume:** start a task, finish some stages, close the app, restart, and resume. Files, stage states and approved outputs must remain. It passed in Batch 2; run it again end to end.
+- **E, texture-only regeneration:** automated in Batch 7. Run it live.
+- **F, provider switch:** generate with one provider, switch the provider for the next operation, and check that project memory, sources and approved outputs stay intact.
+- **G, export validation:** automated in Batch 9 and passed live.
+
+Do not mark a test passed until it ran on this PC. Record each with its project id and run ids.
+
+Test assets: the adventurer `ba2dea0ffa814c4c` (rigged, animated, exported), the rock and the fan (static, textured; their textures wait for the user's approval).
 
 Push to GitHub after every task (`git push origin main`): the user asked for this on 22 Nov 2026.

@@ -114,6 +114,17 @@ async def run(j: dict):
     stamp = time.strftime("%Y%m%d-%H%M%S")
     out = ROOT / model / f"{stamp}_{p['target']}"
     out.mkdir(parents=True, exist_ok=True)
+    summary = await export(j, p, d, out)
+    problems = summary["validation"]["problems"]
+    await jobs.finish(j, "done" if not problems else "error", result={"export": summary},
+                      error=None if not problems else "Export written, but the check found problems: " + "; ".join(problems[:4]))
+
+
+async def export(j: dict, p: dict, d: Path, out: Path) -> dict:
+    """The export itself, from a model folder d (model.blend with a ge_root object, textures/, report.json) into out. Used by the
+    Export Studio's job (a library model) and by the asset pipeline's export stage (a folder it writes from its approved versions).
+    p: model, target, formats, lods, tex, bake_ao, validate. Returns the summary (also written to out/summary.json)."""
+    model = p["model"]
     en = engine_name(model)
     t0 = time.time()
     await jobs.emit(j, stage=0, progress=0.03, message="3D Engine: LODs, collision" + (", ambient occlusion bake" if p["bake_ao"] else "") + " and the files")
@@ -218,8 +229,7 @@ async def run(j: dict):
                "zip": zp.name, "zip_bytes": zp.stat().st_size, "formats": rep.get("formats") or {}, "validation": validation, "status": status,
                "engine_name": en, "unreal_mesh": rep.get("unreal_mesh"), "mesh_checks": rep.get("mesh_checks"), "pivot": rep.get("pivot")}
     (out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    await jobs.finish(j, "done" if not validation["problems"] else "error",
-                      result={"export": summary}, error=None if not validation["problems"] else "Export written, but the check found problems: " + "; ".join(validation["problems"][:4]))
+    return summary
 
 
 def unreal_check(spec: dict, timeout: int = 1800) -> dict:

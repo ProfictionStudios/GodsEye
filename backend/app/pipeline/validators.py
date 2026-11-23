@@ -334,6 +334,79 @@ def animation_checks(a: dict) -> list[dict]:
             chk("highest lowest point (m; feet off the floor)", a.get("highest_lowest_point_m"), "reported", True, gate=False)]
 
 
+# what each format can carry back (Blender 5.3's importers and exporters): materials, texture maps (all / at least the base colour),
+# skeleton and skin, clips. STL is geometry only; OBJ has no skeleton; an OBJ / FBX material has no slot for glTF's packed ORM map.
+CARRIES = {"glb": ("materials", "maps_all", "skeleton", "clips"), "gltf": ("materials", "maps_all", "skeleton", "clips"),
+           "fbx": ("materials", "maps_base", "skeleton", "clips"), "obj": ("materials", "maps_base"), "stl": (),
+           "usd": ("materials", "maps_all", "skeleton", "clips"), "blend": ("materials", "maps_all", "skeleton", "clips")}
+
+
+def _compare(src: dict, got: dict, fmt: str) -> list[str]:
+    """Differences that matter for this format between the source scene and the re-imported file (empty = it matches)."""
+    if got.get("error"):
+        return [f"could not be read back: {got['error']}"]
+    diff = []
+    if got.get("triangles") != src.get("triangles"):
+        diff.append(f"triangles {got.get('triangles'):,} instead of {src.get('triangles'):,}")
+    a, b = src.get("size_m") or [0, 0, 0], got.get("size_m") or [0, 0, 0]
+    rel = max((abs(x - y) / max(abs(x), 1e-9) for x, y in zip(a, b)), default=1.0)
+    if rel > 0.01:
+        diff.append(f"size {b} m instead of {a} m ({rel:.1%} off)")
+    can = CARRIES.get(fmt, ())
+    if "materials" in can and (got.get("materials") or 0) < (src.get("materials") or 0):
+        diff.append(f"{got.get('materials')} material(s) instead of {src.get('materials')}")
+    if "maps_all" in can and (got.get("images") or 0) < (src.get("images") or 0):
+        diff.append(f"{got.get('images')} texture map(s) instead of {src.get('images')}")
+    if "maps_base" in can and src.get("images") and not got.get("images"):
+        diff.append("no texture map came back")
+    if "skeleton" in can and src.get("bones"):
+        if got.get("bones") != src.get("bones") or sorted(got.get("bone_names") or []) != sorted(src.get("bone_names") or []):
+            diff.append(f"{got.get('bones')} bones instead of {src.get('bones')} (or other names)")
+        if (got.get("skinned_meshes") or 0) < (src.get("skinned_meshes") or 0):
+            diff.append(f"{got.get('skinned_meshes')} skinned mesh(es) instead of {src.get('skinned_meshes')}")
+    if "clips" in can and src.get("clips"):
+        fs, fg = sorted(c["frames"] for c in src["clips"]), sorted(c["frames"] for c in got.get("clips") or [])
+        if len(fg) != len(fs) or any(abs(x - y) > 1 for x, y in zip(fs, fg)):
+            diff.append(f"clips {fg} frames instead of {fs}")
+    return diff
+
+
+def export_checks(e: dict) -> list[dict]:
+    """Test G (Batch 9): every exported file imported again and compared with the asset it was written from: triangles, size, materials,
+    texture maps, skeleton and skin, clips, as far as the format can carry them. An engine package adds its headless engine check."""
+    b = e.get("blender") or {}
+    src = b.get("source") or {}
+    out = []
+    if not e.get("formats") and not e.get("engine_summary"):
+        out.append(chk("files exported", "none", "at least one", False))
+    for fmt in e.get("formats") or []:
+        if fmt in (b.get("errors") or {}):
+            out.append(chk(f"{fmt.upper()} written", b["errors"][fmt], "written", False))
+            continue
+        got = (b.get("reimport") or {}).get(fmt)
+        if got is None:
+            out.append(chk(f"{fmt.upper()} read back", "not measured", "measured", False))
+            continue
+        diff = _compare(src, got, fmt)
+        carried = ["triangles", "size"] + [x for x in ("materials", "skeleton", "clips") if x in CARRIES.get(fmt, ()) and
+                                           (x != "skeleton" or src.get("bones")) and (x != "clips" or src.get("clips"))]
+        out.append(chk(f"{fmt.upper()} read back matches the asset", "; ".join(diff) if diff else "same " + ", ".join(carried),
+                       "same", not diff, note=f"{got.get('triangles', 0):,} triangles, {got.get('materials', 0)} material(s), "
+                                              f"{got.get('images', 0)}/{src.get('images', 0)} maps, {got.get('bones', 0)} bones, "
+                                              f"{len(got.get('clips') or [])} clip(s)" if not got.get("error") else ""))
+        if src.get("images") and got.get("images") is not None and got.get("images") != src.get("images") and "maps_base" in CARRIES.get(fmt, ()):
+            out.append(chk(f"{fmt.upper()} texture maps", f"{got.get('images')}/{src.get('images')}", "reported", True, gate=False,
+                           note=f"{fmt.upper()} materials have no slot for glTF's packed occlusion / roughness / metallic map"))
+    es = e.get("engine_summary")
+    if es:
+        probs = (es.get("validation") or {}).get("problems") or []
+        out.append(chk(f"engine package ({es.get('target_name')}) and its import check", es.get("status"), "passed or files checked", not probs,
+                       note="; ".join(probs[:4]) if probs else ""))
+    for w in b.get("warnings") or []:
+        out.append(chk("export note", w, "reported", True, gate=False))
+    return out
+
+
 CAP_HEAVY = 0.25      # a part whose flat caps are more than this share of its surface was a patch of another part's skin
 
 

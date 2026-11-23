@@ -169,6 +169,25 @@ The colour and normal checks run at the map's own resolution, over the UV covera
 
 Each deformation pose fails on more than 0.2% of edges stretched over 2×, more than 0.4% squashed under 0.35×, more than 20 unweighted vertices moving, or more than 20 vertices weighted to a bone far away. These limits come from the Anim Studio, where they were set on Mesh2Motion's human: the good rig passes 6 of 6, and the deliberately broken one fails 3 of 6. The animation limits reuse the same stretch and squash thresholds, as first values.
 
+## Export versions (Batch 9, Test G)
+
+| Check | Limit | Gate |
+|---|---|---|
+| Each format written | No exporter error | Yes |
+| Each format read back matches the asset: triangles equal; size within 1% (STL is read back from millimetres); as far as the format carries them, materials not fewer, texture maps not fewer (GLB, glTF, USD, .blend) or at least one (FBX, OBJ), the same bones by name, skinned meshes not fewer, the same number of clips with frame counts within 1 | Same | Yes |
+| Texture maps where the format has no slot for the packed ORM map (FBX, OBJ) | — | No: reported (2/3) |
+| Engine package and its headless import check (Unity: package imported, URP/HDRP material with its maps, LOD Group, colliders; Unreal: mesh, LODs, collision, size, material) | Passed | Yes |
+| At least one file exported | — | Yes |
+
+What each format carries (`validators.CARRIES`):
+
+| Format | Materials | Maps | Skeleton | Clips |
+|---|---|---|---|---|
+| GLB / glTF / USD / .blend | yes | all | yes | yes |
+| FBX | yes | base colour and normal | yes | yes |
+| OBJ | yes | base colour and normal | no | no |
+| STL | no | no | no | no |
+
 ## How the fold limit was set (measured 22 Nov 2026)
 
 | Game mesh | Folded share |

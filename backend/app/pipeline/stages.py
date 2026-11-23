@@ -13,7 +13,7 @@ GROUP = {**{k: "geometry" for k in GEOMETRY_KINDS}, "reference": "reference", "u
 # invalidates UVs and textures, Smart UV discards textures). A newly approved version of a group makes the dependants of the
 # group's older versions stale: they are kept, never deleted, but no gate accepts them.
 DEPENDS = {"reference": (), "geometry": ("reference",), "uv": ("geometry",), "texture": ("geometry", "uv"), "rig": ("geometry",),
-           "animation": ("rig",), "export": ("geometry",)}
+           "animation": ("rig",), "export": ("geometry", "texture", "rig", "animation")}
 
 
 @dataclass(frozen=True)
@@ -25,6 +25,7 @@ class Stage:
     output: str | None          # version kind it makes; None = a report about its input
     needs: tuple = ()           # groups whose current version must be approved, valid and not stale
     takes: tuple = ()           # groups whose newest version is the input (approval not required)
+    uses: tuple = ()            # groups whose current version is used when there is one (approved, valid, not stale); none is fine
     batch: int = 2              # the batch that builds its local provider
 
 
@@ -49,7 +50,7 @@ STAGES: dict[str, Stage] = {s.key: s for s in (
     Stage("rig", "Rig", "Builds a skeleton and weights, then tests joint deformation.", "rig", "rig", needs=("geometry",), batch=8),
     Stage("animation", "Animation", "Applies or generates motion for the approved rig.", "motion", "animation", needs=("rig",), batch=8),
     Stage("export", "Export", "Exports the approved asset and checks it by importing it again.", "export", "export",
-          needs=("geometry",), batch=9),
+          needs=("geometry",), uses=("texture", "rig", "animation"), batch=9),
 )}
 
 CATEGORIES = ("prop", "character", "creature", "vehicle", "weapon", "furniture", "architecture", "other")

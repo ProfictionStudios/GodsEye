@@ -1,9 +1,14 @@
 # Pending issues
 
-Updated 23 Nov 2026, at the end of Batch 8. Newest first.
+Updated 24 Nov 2026, at the end of Batch 9. Newest first.
 
 | # | Issue | Why it is open | Planned |
 |---|---|---|---|
+| 46 | Rigged characters get no engine check: their FBX and GLB are read back in Blender only. The Export Studio's Unity and Unreal packages (with checks) are for static meshes | Skeletal import needs its own package layout and engine scripts | A skeletal-mesh import check in Unity and Unreal |
+| 47 | FBX and OBJ come back with 2 of 3 maps: their materials have no slot for glTF's packed occlusion / roughness / metallic map | Format limit | The engine-named textures (Unity MetallicSmoothness and Occlusion; Unreal ORM) are written next to them |
+| 48 | Unity HDRP was not run live (URP passed) | Time | Run it with the next export |
+| 49 | An export version stores a copy of every file (about 100 MB for the adventurer in 7 formats plus the zip) | Versions are kept read-only, never shared | Store the zip only, or keep exports outside the version store |
+| 50 | No LODs for skinned meshes | The LOD code works on static meshes | Decimate per LOD while keeping the weights |
 | 38 | The automatic rig needs a biped standing in a T- or A-pose with its legs apart, seen from −Y. Arms down, sitting poses and non-bipeds are refused with reasons | Landmarks come from the front silhouette | Mesh2Motion by hand covers the rest; Tripo's creature rig types (fake-server tested only) |
 | 39 | Bone heat leaves loose pieces empty (Mesh2Motion's mannequin is built from separate pieces: 27% of its vertices got nearest-bone weights). Nearest-bone weights can reach across a nearby limb | Heat needs one connected surface | The deformation gate guards it; the share is reported. Possible fix: weight loose pieces from the surface they touch |
 | 40 | The automatic skeleton has no fingers, face or twist bones (one hand bone per side) | First version | Finger chains from the hand silhouette |

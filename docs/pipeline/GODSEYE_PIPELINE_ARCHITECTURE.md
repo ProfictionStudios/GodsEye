@@ -428,6 +428,43 @@ Correction to §1 and earlier handoffs: **Hunyuan3D 2.1 PBR paint is not install
 - Animation: a prompt with seconds, in place, loop and seed, then GENERATE MOTION; or an Anim Studio motion; or Tripo presets.
 - Each animation version shows its frames. The 3D viewer now plays a GLB's first clip.
 
+## 3.14 What Batch 9 added (24 Nov 2026)
+
+**Export inputs.**
+- Stages have a new field, `uses`: groups whose current version (approved, valid, not stale) is used when there is one. The export stage needs the geometry and uses the texture set, the rig and the animation.
+- `DEPENDS["export"]` lists all four groups, so a newer texture, rig or clip makes an export stale (kept).
+- A spec that asks for textures or a rig blocks the export until one is approved; the user can override.
+
+**Export provider** (`blender_export`, a `pipeline_task` job; `process.py` mode `pipeline_export`):
+- **Source:** the most complete approved file: the animation (mesh, skin, skeleton, clip), else the rig, else the textured mesh, else the mesh. When the rig was made before the current texture set, that texture set's material is put on it (only when the triangle count matches).
+- **Static copy:** the rest pose without skeleton, weights or clips (a statue).
+- **Formats:**
+  - GLB, glTF (separate files), FBX (textures embedded), .blend (textures packed): skeleton and clips included;
+  - OBJ: rest pose, textures written next to the MTL;
+  - STL: in millimetres;
+  - USD: with textures, skeleton and clips.
+- **Presets.** FBX axes and units are the Anim Studio's settings:
+  - Unity: Y up, −Z forward, scale all, no leaf bones, deform bones only, unbaked animation. A static mesh gets the axis change baked in.
+  - Unreal: the same with "scale units".
+  - Blender, or generic.
+- **Engine textures:**
+  - Unreal: `T_<Name>_BC`, `T_<Name>_N` (DirectX: green flipped), `T_<Name>_ORM`.
+  - Unity: `<Name>_BaseColor`, `_Normal`, `_MetallicSmoothness` (R metallic, A = 1 − roughness), `_Occlusion`.
+- **Engine package** (static meshes only; a rigged character is refused unless "static copy"):
+  - The export writes a `model.blend` in the Export Studio's layout: a `ge_root` object with the parts, and the material named `game_material`, which the Unity package maps to its own material.
+  - It then calls the Export Studio's `export()`, which was moved out of its job so both can use it: LODs, convex collision, engine textures, the Unity package (URP or HDRP) or the Unreal files, and the headless import check in Unity or Unreal.
+- **Versions:** the GLB is the version's `mesh` (3D view and download). The other formats are `file:<fmt>` (glTF, OBJ and USD zipped with their textures); there is also the engine package and one zip of everything.
+
+**Test G** (`validators.export_checks`): every written file is imported again in a fresh scene and measured like the source:
+- triangles, size, materials, texture maps, bones (names), skinned meshes, and clips (count and frames ±1);
+- each format is compared only on what it can carry (`validators.CARRIES`);
+- one gate per format; the texture-map count is reported where a format has no slot for the packed ORM map (FBX, OBJ);
+- an engine package adds its engine check as a gate.
+
+**UI:**
+- Format checkboxes, preset, name, "static copy (no rig)", engine package (URP, HDRP, Unreal 5) with LODs, texture size and the engine check, then EXPORT.
+- Each export version shows download buttons and a table of what each file came back with.
+
 ## 4. Batches
 
 | Batch | Delivers | Done when (tests) |

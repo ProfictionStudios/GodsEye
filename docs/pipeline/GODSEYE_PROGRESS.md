@@ -1,5 +1,25 @@
 # Progress: 3D Asset Pipeline
 
+## Batch 9: export and engine paths (24 Nov 2026)
+
+**Done**
+- **Export stage:**
+  - takes the approved mesh with its current texture set, rig and clip (or a static copy);
+  - writes GLB, glTF, FBX, OBJ, STL (mm), USD and .blend with Unity, Unreal, Blender or generic presets;
+  - writes engine-named textures for Unity and Unreal.
+- **Test G:** every file is imported again and compared with the asset, for what its format can carry: triangles, size, materials, maps, skeleton, skin and clips. One gate per format.
+- **Engine packages** for static meshes, reusing the Export Studio: LODs, convex collision, engine textures, a Unity URP/HDRP package or Unreal files, and a headless import check in Unity or Unreal.
+- **Staleness:** an export is tied to its geometry, texture, rig and animation, so a newer one makes it stale.
+- **UI:** export controls, download buttons per format, and a read-back table.
+- **Fixed while testing:**
+  - OBJ came back without textures (the textures lived only inside the GLB);
+  - the GLB was stored twice;
+  - Unity imported the material as Standard with no maps, because the package maps a material called `game_material` (found by the headless Unity check).
+
+**Verified:** see [GODSEYE_TEST_RESULTS.md](GODSEYE_TEST_RESULTS.md), Batch 9.
+
+**Next:** Batch 10, the end-to-end regression A to G on this PC.
+
 ## Batch 8: rig and animation (23 Nov 2026)
 
 **Done**

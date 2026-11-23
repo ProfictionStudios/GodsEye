@@ -272,6 +272,7 @@ function VersionCard({ v, waiting, compare, onCompare, onAction, onPartsEdit, te
       </div>
       {v.kind === "texture_set" && <TexturePanel v={v} edit={texEdit} onEdit={onTextureEdit ? (b) => onTextureEdit(v.id, b) : undefined} />}
       {(v.kind === "rig" || v.kind === "animation") && <RigAnimPanel v={v} />}
+      {v.kind === "export" && <ExportPanel v={v} />}
       {v.kind === "parts" && onPartsEdit ? <PartsPanel v={v} onEdit={(ops) => onPartsEdit(v.id, ops)} /> : <>
       {mesh && (glb
         ? <button className="btn mt-2 !py-1 text-[11.5px]" onClick={() => setShow3d(!show3d)}><Layers size={12} /> {show3d ? "Hide 3D view" : "Inspect in 3D"}</button>
@@ -494,6 +495,90 @@ function MotionControls({ prov, canRun, onRun }: { prov: string; canRun: boolean
   );
 }
 
+const EXPORT_FORMATS: [string, string][] = [["glb", "GLB"], ["gltf", "glTF"], ["fbx", "FBX"], ["obj", "OBJ"], ["stl", "STL (mm)"], ["usd", "USD"], ["blend", ".blend"]];
+
+function ExportControls({ d, canRun, onRun }: { d: PDetail; canRun: boolean; onRun: (settings: Record<string, unknown>) => void }) {
+  const rigged = !!d.current.rig;
+  const [formats, setFormats] = useState<string[]>(["glb", "fbx"]);
+  const [preset, setPreset] = useState("generic");
+  const [name, setName] = useState(d.project.name.replace(/\(.*?\)/g, "").trim());
+  const [stat, setStat] = useState(false);
+  const [engine, setEngine] = useState("none");
+  const [check, setCheck] = useState(true);
+  const [lods, setLods] = useState("50, 25, 12");
+  const [tex, setTex] = useState(2048);
+  const engineOk = !rigged || stat;
+  const toggle = (f: string) => setFormats((x) => (x.includes(f) ? x.filter((y) => y !== f) : [...x, f]));
+  return (
+    <div className="mt-3 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        {EXPORT_FORMATS.map(([k, l]) => <label key={k} className="flex items-center gap-1 text-mute"><input type="checkbox" checked={formats.includes(k)} onChange={() => toggle(k)} /> {l}</label>)}
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <select className="field !w-auto !py-1 text-xs" value={preset} onChange={(e) => setPreset(e.target.value)}>
+          <option value="generic">Preset: generic</option><option value="unity">Preset: Unity (Y up, scale 1, Unity textures)</option>
+          <option value="unreal">Preset: Unreal (Y up, units, T_ textures, DirectX normal)</option><option value="blender">Preset: Blender</option></select>
+        <label className="text-mute">name <input className="field ml-1 inline !w-44 !py-0.5" value={name} onChange={(e) => setName(e.target.value)} /></label>
+        {rigged && <label className="flex items-center gap-1 text-mute" title="The mesh in its rest pose without skeleton or clips (a statue, a prop)">
+          <input type="checkbox" checked={stat} onChange={(e) => setStat(e.target.checked)} /> static copy (no rig)</label>}
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <select className="field !w-auto !py-1 text-xs" value={engine} onChange={(e) => setEngine(e.target.value)} disabled={!engineOk}>
+          <option value="none">No engine package</option><option value="unity_urp">Unity URP package</option><option value="unity_hdrp">Unity HDRP package</option>
+          <option value="unreal5">Unreal Engine 5 files</option></select>
+        {engine !== "none" && <>
+          <label className="text-mute">LODs % <input className="field ml-1 inline !w-24 !py-0.5" value={lods} onChange={(e) => setLods(e.target.value)} /></label>
+          <select className="field !w-auto !py-1 text-xs" value={tex} onChange={(e) => setTex(+e.target.value)}>{[1024, 2048, 4096].map((n) => <option key={n} value={n}>{n} px</option>)}</select>
+          <label className="flex items-center gap-1 text-mute"><input type="checkbox" checked={check} onChange={(e) => setCheck(e.target.checked)} /> import check in the engine (headless, minutes)</label>
+        </>}
+        {!engineOk && <span className="text-[11px] text-faint">Engine packages (LODs, collision) are for static meshes: tick "static copy", or export the rigged character with the Unity or Unreal preset.</span>}
+      </div>
+      <button className="btn btn-gold mt-2 !px-5 !py-2 text-sm tracking-wide" disabled={!canRun || (!formats.length && engine === "none")}
+        onClick={() => onRun({ formats, preset, name, static: stat, engine: engineOk ? engine : "none", engine_check: check, tex,
+          lods: lods.split(/[ ,]+/).filter(Boolean).map(Number) })}><Sparkles size={15} /> EXPORT</button>
+      <div className="mt-1 text-[11px] text-faint">Exports the approved asset (with its current texture set, rig and clip). Every file is imported again in the 3D Engine and compared with the asset: triangles, size, materials, texture maps, skeleton and clips.</div>
+    </div>
+  );
+}
+
+function ExportPanel({ v }: { v: PVersion }) {
+  const e = (v.settings?.export || {}) as Record<string, any>;
+  const src = e.blender?.source || {};
+  const re: Record<string, any> = e.blender?.reimport || {};
+  const size = (b: number) => (b > 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`);
+  const dl = v.files.filter((f) => f.role === "mesh" || f.role.startsWith("file:") || f.role === "engine" || f.role === "zip");
+  const label = (r: string) => (r === "mesh" ? "GLB" : r === "zip" ? "everything (zip)" : r === "engine" ? `engine package (${e.engine_summary?.target_name || ""})` : r.slice(5).toUpperCase());
+  const cell = (ok: boolean, txt: string) => <td className={`text-right ${ok ? "text-ink" : "text-bad"}`}>{txt}</td>;
+  return (
+    <div className="mt-2 text-[11.5px]">
+      <div className="flex flex-wrap gap-2">
+        {dl.map((f) => <a key={f.role} className="btn !py-1 text-[11px]" href={pipeline.file(v.id, f.role)} download={f.name}><Upload size={11} className="rotate-180" /> {label(f.role)} · {size(f.bytes)}</a>)}
+      </div>
+      {Object.keys(re).length > 0 && (
+        <table className="mt-2 w-full max-w-2xl">
+          <thead><tr className="text-faint"><th className="text-left">read back</th><th className="text-right">triangles</th><th className="text-right">size (m)</th><th className="text-right">materials</th><th className="text-right">maps</th><th className="text-right">bones</th><th className="text-right">clips</th></tr></thead>
+          <tbody>
+            <tr className="border-t border-line/40 text-mute"><td>source ({e.source?.kind} v{e.source?.number})</td><td className="text-right">{fmt(src.triangles)}</td><td className="text-right">{(src.size_m || []).map((x: number) => x.toFixed(3)).join(" × ")}</td><td className="text-right">{src.materials}</td><td className="text-right">{src.images}</td><td className="text-right">{src.bones}</td><td className="text-right">{(src.clips || []).length}</td></tr>
+            {Object.entries(re).map(([k, r]) => r.error ? <tr key={k} className="border-t border-line/40"><td>{k.toUpperCase()}</td><td colSpan={6} className="text-bad">{r.error}</td></tr> : (
+              <tr key={k} className="border-t border-line/40"><td>{k.toUpperCase()}</td>
+                {cell(r.triangles === src.triangles, fmt(r.triangles))}
+                {cell(true, (r.size_m || []).map((x: number) => x.toFixed(3)).join(" × "))}
+                {cell(!["glb", "gltf", "fbx", "obj", "usd", "blend"].includes(k) || r.materials >= src.materials, String(r.materials))}
+                {cell(true, `${r.images}/${src.images}`)}
+                {cell(!src.bones || !["glb", "gltf", "fbx", "usd", "blend"].includes(k) || r.bones === src.bones, String(r.bones))}
+                {cell(true, String((r.clips || []).length))}
+              </tr>))}
+          </tbody>
+        </table>)}
+      {e.engine_summary && <div className="mt-1 text-faint">Engine package: {e.engine_summary.target_name} · {e.engine_summary.status}
+        {(e.engine_summary.lods || []).length > 0 && ` · LODs ${(e.engine_summary.lods || []).map((l: any) => fmt(l.triangles)).join(" / ")} triangles`}
+        {e.engine_summary.collision_pieces ? ` · ${e.engine_summary.collision_pieces} collision pieces` : ""}
+        {((e.engine_summary.validation || {}).problems || []).map((p: string, i: number) => <div key={i} className="text-bad">{p}</div>)}</div>}
+      {(e.engine_textures || []).length > 0 && <div className="text-faint">Engine textures: {e.engine_textures.join(", ")}</div>}
+    </div>
+  );
+}
+
 function Compare({ versions }: { versions: PVersion[] }) {
   const pick = (v: PVersion, name: string) => v.validation?.checks.find((c) => c.name.startsWith(name))?.value;
   const rows: [string, string][] = [["triangles", "triangles"], ["hollow skin", "hollow skin"], ["open edges", "open edges"], ["non-manifold", "non-manifold edges"],
@@ -633,7 +718,8 @@ function StageRow({ s, d, busy, onRun, onRetry, onVersion, onPartsEdit, onTextur
           )}
           {s.stage === "rig" && <RigControls d={d} prov={prov} canRun={!!canRun} busy={busy} onRun={(settings) => onRun("rig", { provider: prov, settings })} />}
           {s.stage === "animation" && <MotionControls prov={prov} canRun={!!canRun} onRun={(settings) => onRun("animation", { provider: prov, settings })} />}
-          {!["reference", "hd_mesh", "prod_mesh", "texture", "repair", "segment", "retopo", "uv", "rig", "animation"].includes(s.stage) && (
+          {s.stage === "export" && <ExportControls d={d} canRun={!!canRun} onRun={(settings) => onRun("export", { provider: prov, settings })} />}
+          {!["reference", "hd_mesh", "prod_mesh", "texture", "repair", "segment", "retopo", "uv", "rig", "animation", "export"].includes(s.stage) && (
             <button className="btn btn-gold mt-3 !py-1.5 text-xs" disabled={!canRun} onClick={() => onRun(s.stage, { provider: prov })}>
               {s.stage === "inspect" ? "Inspect newest mesh" : `Run ${s.title}`}</button>
           )}

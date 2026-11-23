@@ -165,10 +165,15 @@ def test_stage_is_blocked_until_its_input_is_approved(tmp_path):
     assert r["state"] == S.BLOCKED and "no approved reference yet" in r["history"][-1]["note"]
 
 
-def test_unbuilt_stage_blocks_and_never_switches_provider(tmp_path):
+def test_a_stage_whose_provider_cannot_run_blocks_and_never_switches_provider(tmp_path, monkeypatch):
+    # every stage has a provider since Batch 9; the rule holds for one that cannot run here (Smart Mesh: Tripo only, off)
+    from app.pipeline import tripo
+    monkeypatch.setattr(tripo, "status", lambda: {"available": False, "reason": "the Tripo provider is switched off (it is off by default)"})
     p = store.create_project("Sword")
-    r = asyncio.run(runner.start(p["id"], "export", override=True))
-    assert r["state"] == S.BLOCKED and "Batch 9" in r["history"][-1]["note"]
+    r = asyncio.run(runner.start(p["id"], "prod_mesh", override=True))
+    note = r["history"][-1]["note"]
+    assert r["state"] == S.BLOCKED and "cannot run" in note and "no other provider is used" in note
+    assert r["provider"] == "tripo_smart"
     with pytest.raises(KeyError):
         providers.get("texture", "local_hd")
 
@@ -1166,3 +1171,85 @@ def test_tripo_rig_and_presets_through_a_fake_server(tmp_path, tripo_env, job_qu
     assert body == {"input": "rg1", "animations": ["preset:walk"], "out_format": "glb", "animate_in_place": False}   # unknown presets dropped
     av = store.version(t["outputs"][0])
     assert av["settings"]["tripo"]["credits_consumed"] == 10.0 and av["settings"]["animation"]["moving_bones"] >= 10
+
+
+# ------------------------------------------------------------------ Batch 9: export, every file read back and compared (Test G)
+def test_export_checks_compare_only_what_each_format_carries():
+    src = {"triangles": 1000, "size_m": [1.0, 0.5, 2.0], "materials": 1, "images": 3, "bones": 22, "bone_names": ["Hips", "Spine"],
+           "skinned_meshes": 1, "clips": [{"name": "walk", "frames": 95}]}
+    same = dict(src)
+    fbx = {**src, "images": 2, "clips": [{"name": "Armature|walk", "frames": 95}]}            # other clip name, one map fewer
+    stl = {"triangles": 1000, "size_m": [1.0, 0.5, 2.0], "materials": 0, "images": 0, "bones": 0, "clips": []}
+    e = {"formats": ["glb", "fbx", "stl"], "blender": {"source": src, "reimport": {"glb": same, "fbx": fbx, "stl": stl}}}
+    checks = validators.export_checks(e)
+    assert all(c["passed"] for c in checks if c["gate"]), checks
+    assert any(c["name"] == "FBX texture maps" and c["value"] == "2/3" and not c["gate"] for c in checks)
+    broken = {"formats": ["glb", "usd"], "blender": {"source": src, "reimport": {"glb": {**same, "bones": 20, "clips": []},
+                                                                                "usd": {**same, "size_m": [100.0, 50.0, 200.0]}}}}
+    bad = {c["name"]: c for c in validators.export_checks(broken) if c["gate"] and not c["passed"]}
+    assert set(bad) == {"GLB read back matches the asset", "USD read back matches the asset"}
+    assert "bones" in bad["GLB read back matches the asset"]["value"] and "clips" in bad["GLB read back matches the asset"]["value"]
+    assert "size" in bad["USD read back matches the asset"]["value"]
+    failed = {"formats": ["obj"], "blender": {"source": src, "errors": {"obj": "RuntimeError: disk full"}, "reimport": {}},
+              "engine_summary": {"target_name": "Unreal Engine 5", "status": "failed", "validation": {"problems": ["Unreal has 2 LODs"]}}}
+    assert {c["name"] for c in validators.export_checks(failed) if c["gate"] and not c["passed"]} == {
+        "OBJ written", "engine package (Unreal Engine 5) and its import check"}
+    assert not validators.export_checks({"formats": [], "blender": {}})[0]["passed"]           # nothing exported is not a pass
+
+
+@blender
+def test_export_writes_every_format_reads_it_back_and_goes_stale_with_its_texture(tmp_path, job_queue_inline):
+    p, hd, uv = _uv_project(tmp_path)
+    blocked = asyncio.run(runner.start(p["id"], "export"))
+    assert blocked["state"] == S.BLOCKED and "approve a texture set" in blocked["history"][-1]["note"]     # the spec asks for textures
+    t = asyncio.run(runner.start(p["id"], "texture", settings={"tex": 512}))
+    runner.approve(t["outputs"][0])
+    tex = store.version(t["outputs"][0])
+    r = asyncio.run(runner.start(p["id"], "export", settings={"formats": list(providers.EXPORT_FORMATS), "preset": "unreal", "name": "Painted"}))
+    assert r["state"] == S.WAITING, (r["state"], r.get("error"))
+    v = store.version(r["outputs"][0])
+    e = v["settings"]["export"]
+    assert v["kind"] == "export" and set(v["inputs"]) == {hd["id"], tex["id"]} and e["source"]["kind"] == "texture_set"
+    checks = store.validations(v["id"])[-1]["checks"]
+    assert all(c["passed"] for c in checks if c["gate"]), checks
+    assert sum(1 for c in checks if c["name"].endswith("read back matches the asset")) == 7
+    src = e["blender"]["source"]
+    maps = sorted(f["role"][4:] for f in tex["files"] if f["role"].startswith("map:"))      # this asset's PBR values are constants: no ORM map
+    assert src["images"] == len(maps) and src["materials"] == 1 and not src["bones"]
+    assert e["blender"]["reimport"]["glb"]["images"] == len(maps) and e["blender"]["reimport"]["stl"]["size_m"] == src["size_m"]   # STL back from mm
+    assert e["engine_textures"] == ["T_Painted_BC.png", "T_Painted_N.png"] + (["T_Painted_ORM.png"] if "occlusion_roughness_metallic" in maps else [])
+    roles = {f["role"] for f in v["files"]}
+    assert {"mesh", "file:gltf", "file:fbx", "file:obj", "file:stl", "file:usd", "file:blend", "zip"} <= roles and "file:glb" not in roles
+    # a new texture set makes the export stale (kept)
+    t2 = asyncio.run(runner.start(p["id"], "texture", settings={"tex": 512, "normal": False}))
+    runner.approve(t2["outputs"][0])
+    assert "texture" in store.version(v["id"])["stale"] and store.intact(store.version(v["id"]))
+
+
+@human
+def test_export_of_a_rigged_animated_character_keeps_skeleton_and_clip(tmp_path, job_queue_inline, monkeypatch):
+    p, hd = _character_project(tmp_path)
+    rig = asyncio.run(runner.start(p["id"], "rig"))
+    runner.approve(rig["outputs"][0])
+    _stand_in_momask(monkeypatch)
+    an = asyncio.run(runner.start(p["id"], "animation", settings={"prompt": "jumping jacks"}))
+    runner.approve(an["outputs"][0])
+    # the spec asks for textures; this test character has none, so the export is started with the gate overridden
+    r = asyncio.run(runner.start(p["id"], "export", override=True, settings={"formats": ["glb", "fbx", "usd", "blend"], "preset": "unity"}))
+    assert r["state"] == S.WAITING, (r["state"], r.get("error"))
+    assert "gate overridden" in r["history"][1]["note"]
+    v = store.version(r["outputs"][0])
+    e = v["settings"]["export"]
+    src = e["blender"]["source"]
+    assert e["source"]["kind"] == "animation" and src["bones"] == 22 and src["skinned_meshes"] == 1 and src["clips"]
+    for fmt in ("glb", "fbx", "usd", "blend"):
+        got = e["blender"]["reimport"][fmt]
+        assert got["bones"] == 22 and got["skinned_meshes"] == 1 and len(got["clips"]) == 1, (fmt, got)
+    assert all(c["passed"] for c in store.validations(v["id"])[-1]["checks"] if c["gate"])
+    # a static copy (a statue): the rest pose without skeleton or clip
+    s = asyncio.run(runner.start(p["id"], "export", override=True, settings={"formats": ["glb"], "static": True}))
+    sv = store.version(s["outputs"][0])
+    assert sv["settings"]["export"]["static"] and sv["settings"]["export"]["blender"]["reimport"]["glb"]["bones"] == 0
+    # an engine package with LODs and collision is for static meshes: refused for the rigged character
+    bad = asyncio.run(runner.start(p["id"], "export", override=True, settings={"formats": ["fbx"], "engine": "unreal5"}))
+    assert bad["state"] == S.RETRY and "static meshes" in bad["error"]

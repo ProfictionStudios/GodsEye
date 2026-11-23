@@ -1303,6 +1303,171 @@ class TripoRetarget(JobProvider):
                                              f"{got['tripo'].get('credits_consumed')} credits)", a))]
 
 
+# ------------------------------------------------------------------ export (Batch 9): every file read back and compared (Test G)
+EXPORT_FORMATS = ("glb", "gltf", "fbx", "obj", "stl", "usd", "blend")
+EXPORT_PRESETS = ("generic", "unity", "unreal", "blender")
+
+
+def _slug(name: str) -> str:
+    import re
+    return re.sub(r"[^a-z0-9]+", "_", (name or "asset").lower()).strip("_")[:48] or "asset"
+
+
+def _engine_textures(tex: dict, preset: str, en: str, out: Path, size: int | None = None) -> list[str]:
+    """The texture set as an engine expects it (the Export Studio's conventions): Unreal T_<Name>_BC / _N (DirectX normal: green
+    flipped) / _ORM; Unity base colour, normal, MetallicSmoothness (R metallic, A smoothness = 1 - roughness) and Occlusion."""
+    from PIL import Image, ImageOps
+    def get(role):
+        p = store.file_path(tex, f"map:{role}")
+        return p if p and p.is_file() else None
+
+    def load(p, mode):
+        im = Image.open(p).convert(mode)
+        return im.resize((size, size), Image.LANCZOS) if size and im.size != (size, size) else im
+    base, nrm, orm = get("base_color"), get("normal"), get("occlusion_roughness_metallic")
+    if not base:
+        return []
+    out.mkdir(parents=True, exist_ok=True)
+    written = []
+    if preset == "unreal":
+        load(base, "RGB").save(out / f"T_{en}_BC.png"); written.append(f"T_{en}_BC.png")
+        if nrm:
+            r, g, b = load(nrm, "RGB").split()
+            Image.merge("RGB", (r, ImageOps.invert(g), b)).save(out / f"T_{en}_N.png"); written.append(f"T_{en}_N.png")
+        if orm:
+            load(orm, "RGB").save(out / f"T_{en}_ORM.png"); written.append(f"T_{en}_ORM.png")
+    elif preset == "unity":
+        load(base, "RGB").save(out / f"{en}_BaseColor.png"); written.append(f"{en}_BaseColor.png")
+        if nrm:
+            load(nrm, "RGB").save(out / f"{en}_Normal.png"); written.append(f"{en}_Normal.png")
+        if orm:
+            ao, rough, metal = load(orm, "RGB").split()
+            Image.merge("RGBA", (metal, metal, metal, ImageOps.invert(rough))).save(out / f"{en}_MetallicSmoothness.png")
+            ao.save(out / f"{en}_Occlusion.png")
+            written += [f"{en}_MetallicSmoothness.png", f"{en}_Occlusion.png"]
+    return written
+
+
+def _zip_dir(src: Path, dst: Path) -> Path:
+    import zipfile
+    with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in sorted(src.rglob("*")):
+            if f.is_file():
+                z.write(f, f.relative_to(src))
+    return dst
+
+
+class BlenderExport(JobProvider):
+    """Export, local (process.py mode pipeline_export): the approved asset in the chosen formats (GLB, glTF, FBX, OBJ, STL in millimetres,
+    USD, .blend) with an engine preset (Unity, Unreal, Blender or generic axes and units; engine-named textures for Unity and Unreal),
+    then every file imported again and measured like the source (Test G). The source is the most complete approved file: the current
+    animation (skeleton and clip), else the rig, else the textured mesh, else the mesh; the current texture set's material is put on it
+    when that file was made before it. engine = unity_urp | unity_hdrp | unreal5: the Export Studio's package for a static mesh (LODs,
+    convex collision, engine textures, Unity package or Unreal files) with its headless engine import check.
+    settings: formats, preset, name, static, engine, lods (percent), tex, engine_check, bake_ao."""
+    key, stage, title = "blender_export", "export", "3D Engine export (formats, engine presets, every file read back and compared)"
+
+    def available(self) -> dict:
+        from ..services import find_blender
+        return {"ok": bool(find_blender()), "reason": "" if find_blender() else "3D Engine (Blender) is not installed"}
+
+    async def work(self, ctx: RunContext, job: dict) -> list[Output]:
+        import asyncio
+        import json as _json
+        import shutil
+
+        from .. import blender, config as C, exportstudio as ES, jobs
+        by = {v["group"]: v for v in ctx.inputs}
+        geo, tex, rig, anim = by.get("geometry"), by.get("texture"), by.get("rig"), by.get("animation")
+        st = ctx.settings
+        formats = [f for f in (st.get("formats") or ["glb", "fbx"]) if f in EXPORT_FORMATS]
+        preset = st.get("preset") or "generic"
+        engine = st.get("engine") or "none"
+        if not formats and engine == "none":
+            raise ValueError(f"choose formats among {', '.join(EXPORT_FORMATS)} or an engine package")
+        if preset not in EXPORT_PRESETS:
+            raise ValueError(f"preset must be one of {', '.join(EXPORT_PRESETS)}")
+        if engine not in ES.TARGETS:
+            raise ValueError(f"engine must be one of {', '.join(ES.TARGETS)}")
+        static = bool(st.get("static"))
+        if engine != "none" and (rig or anim) and not static:
+            raise ValueError("the engine package with LODs and collision is for static meshes: export the rigged character as FBX or GLB with "
+                             "the unity or unreal preset, or tick 'static copy' for a statue")
+        src_v = (None if static else anim) or (None if static else rig) or tex or geo
+        made_with = None                               # the texture set baked into the rig / animation file, if any
+        if src_v["kind"] == "rig":
+            made_with = (src_v.get("settings") or {}).get("texture_set")
+        elif src_v["kind"] == "animation":
+            rv = store.version((src_v.get("settings") or {}).get("rig") or "") or {}
+            made_with = (rv.get("settings") or {}).get("texture_set")
+        mats_from = tex if tex and src_v["kind"] in ("rig", "animation") and made_with != tex["id"] else None
+        slug = _slug(st.get("name") or ctx.project["name"])
+        en = ES.engine_name(slug)
+        d = C.CACHE_DIR / "pipeline" / job["id"]
+        out = d / en
+        if out.exists():
+            shutil.rmtree(out)
+        out.mkdir(parents=True, exist_ok=True)
+        studio = d / "studio" / slug
+        spec = {"src": str(store.file_path(src_v, "mesh")), "materials_from": str(store.file_path(mats_from, "mesh")) if mats_from else None,
+                "out_dir": str(out / "files"), "name": en, "formats": formats, "preset": preset, "static": static,
+                "studio_blend": str(studio / "model.blend") if engine != "none" else None}
+        (d / "spec.json").write_text(_json.dumps(spec), encoding="utf-8")
+        await jobs.emit(job, progress=0.05, message=f"Writing {', '.join(formats) or 'the engine source'} from {src_v['kind']} v{src_v['number']} "
+                                                    f"({preset} preset) and reading every file back")
+        r = await asyncio.to_thread(blender._run, ["pipeline_export", str(d / "spec.json")], 3600)
+        tex_files = _engine_textures(tex, preset, en, out / "engine_textures") if tex and preset in ("unity", "unreal") else []
+        engine_summary = None
+        if engine != "none":
+            if not tex:
+                raise ValueError("the engine package needs the approved texture set")
+            (studio / "textures").mkdir(parents=True, exist_ok=True)
+            for role in ("base_color", "normal", "occlusion_roughness_metallic"):
+                p = store.file_path(tex, f"map:{role}")
+                if p and p.is_file():
+                    shutil.copyfile(p, studio / "textures" / f"{role}.png")
+            pbr = ((tex.get("settings") or {}).get("texture") or {}).get("pbr") or {}
+            (studio / "report.json").write_text(_json.dumps({"retopo": {"pbr": pbr, "parts": []}, "pipeline": ctx.project["id"]}), encoding="utf-8")
+            lods = [max(0.01, min(0.95, float(x) / 100)) for x in (st.get("lods") or [50, 25, 12])][:3]
+            if any(b >= a for a, b in zip([1.0] + lods, lods)):
+                raise ValueError("each LOD must keep fewer triangles than the one before it")
+            await jobs.emit(job, progress=0.4, message=f"Engine package for {ES.TARGETS[engine]} (Export Studio: LODs, collision, engine textures"
+                                                       + (", headless engine import check" if st.get("engine_check", True) else "") + ")")
+            engine_summary = await ES.export(job, {"model": slug, "target": engine, "formats": [], "lods": lods, "tex": int(st.get("tex") or 2048),
+                                                   "bake_ao": bool(st.get("bake_ao")), "validate": bool(st.get("engine_check", True))},
+                                             studio, out / "engine")
+        await jobs.emit(job, progress=0.9, message="Packing the export")
+        files = []
+        fd = out / "files"
+        for fmt, rel in (r.get("files") or {}).items():
+            p = fd / rel
+            if fmt in ("gltf", "obj", "usd"):          # several files: one zip per format
+                files.append({"src": str(_zip_dir(p.parent, d / f"{en}_{fmt}.zip")), "role": f"file:{fmt}", "name": f"{en}_{fmt}.zip"})
+            else:                                       # the GLB is the version's "mesh" (the 3D view and its download), stored once
+                files.append({"src": str(p), "role": "mesh" if fmt == "glb" else f"file:{fmt}", "name": p.name})
+        if engine_summary and engine_summary.get("zip"):
+            files.append({"src": str(out / "engine" / engine_summary["zip"]), "role": "engine", "name": engine_summary["zip"]})
+        files.append({"src": str(_zip_dir(out, d / f"{en}_export.zip")), "role": "zip", "name": f"{en}_export.zip"})
+        for v in (tex, rig, anim, geo):
+            pv = store.file_path(v, "preview") if v else None
+            if pv and pv.is_file():
+                files.append({"src": str(pv), "role": "preview", "name": "preview.png"})
+                break
+        e = {"preset": preset, "formats": formats, "engine": engine, "static": static or bool(r.get("made_static")), "name": en,
+             "source": {"id": src_v["id"], "kind": src_v["kind"], "number": src_v["number"]},
+             "inputs": {k: (v["kind"], v["number"]) for k, v in by.items()}, "materials_from": r.get("materials_from"),
+             "blender": {k: r.get(k) for k in ("source", "files", "reimport", "bytes", "errors", "warnings", "rigged", "animated", "seconds")},
+             "engine_textures": tex_files,
+             "engine_summary": {k: (engine_summary or {}).get(k) for k in ("target_name", "lods", "collision_pieces", "validation", "status",
+                                                                            "triangles", "dimensions_m", "zip", "seconds")} if engine_summary else None}
+        ok = [f for f in formats if not (r.get("reimport") or {}).get(f, {}).get("error") and f in (r.get("files") or {})]
+        summary = (f"Exported {src_v['kind']} v{src_v['number']} as {', '.join(ok) or 'no file'} ({preset} preset"
+                   + (", static copy" if e["static"] and (rig or anim) else "") + "); every file was read back in the 3D Engine and compared"
+                   + (f"; engine package {ES.TARGETS[engine]}: {engine_summary.get('status')}" if engine_summary else "") + "."
+                   + (" Errors: " + "; ".join(f"{k}: {v}" for k, v in (r.get("errors") or {}).items()) if r.get("errors") else ""))
+        return [Output("export", files, model=f"3D Engine {r.get('blender', '')}", settings={"export": e}, parent_id=src_v["id"], summary=summary)]
+
+
 # ------------------------------------------------------------------ inspection
 class BlenderInspect(Provider):
     """Measures the input mesh (backend/blender/inspect_mesh.py); the result is a validation of that version, not a new version."""
@@ -1323,7 +1488,7 @@ class BlenderInspect(Provider):
 REGISTRY: dict[str, list[Provider]] = {k: [] for k in STAGES}
 for _p in (LocalReference(), LocalHDMesh(), TripoMesh("hd_mesh", "v3.1-20260211"), TripoMesh("prod_mesh", "P2-20260801"), BlenderInspect(),
            LocalRepair(), LibraryImport(), LocalSegment(), LocalPartsEdit(), LocalRetopo(), LocalUV(), LocalTextureBake(), TripoTexture(),
-           LocalTextureEdit(), LocalAutoRig(), Mesh2MotionRig(), TripoRig(), MoMaskMotion(), StudioMotion(), TripoRetarget()):
+           LocalTextureEdit(), LocalAutoRig(), Mesh2MotionRig(), TripoRig(), MoMaskMotion(), StudioMotion(), TripoRetarget(), BlenderExport()):
     REGISTRY[_p.stage].append(_p)
 
 
