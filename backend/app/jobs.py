@@ -973,7 +973,7 @@ async def _build_model3d(j: dict, off: int = 0, base: float = 0.0):
                     check(j)
                     async def vprog(frac, msg, k=k, v=v):
                         await E(1, None if frac is None else 0.12 + 0.28 * (k + frac) / len(todo), f"Drawing the {v} view ({k + 1}/{len(todo)}): {msg}")
-                    vr = await comfy.run_workflow("edit_h3", {"prompt": views3d.PROMPTS[v], "enhance": False, "mp": 1.0}, seed + k, ref_name,
+                    vr = await comfy.run_workflow("edit_h3", {"prompt": views3d.PROMPTS[v], "enhance": False, "mp": float(p.get("view_mp") or 1.0)}, seed + k, ref_name,
                                                   f"{tag}_{v}", vprog, cancelled=lambda: j["cancel"])
                     views[v] = next(f["path"] for f in vr["files"] if f["path"].lower().endswith((".png", ".jpg", ".webp")))
             await E(1, 0.41, "Cutting out the four views and matching their scale")

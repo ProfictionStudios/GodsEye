@@ -196,6 +196,8 @@ class LocalHDMesh(Provider):
                   "smooth": 0, "views": "multi" if multi else "single", "isolate": "off", "pipeline_run": ctx.run["id"]}
         if multi and other:
             params["view_assets"] = {v: asset(p) for v, p in other.items()}
+        if multi and ctx.settings.get("view_mp"):      # resolution of the views MiniMax H3 draws for the missing sides (default 1.0 MP)
+            params["view_mp"] = max(0.5, min(4.0, float(ctx.settings["view_mp"])))
         j = jobs.new_job("model3d", params)
         await jobs.enqueue(j)
         return Result(job_id=j["id"], note=("multi-view: " + ", ".join(["front", *other]) + " sent") if multi else "single view")

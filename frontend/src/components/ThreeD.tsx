@@ -10,6 +10,8 @@ import { CopyPath, JobProgress } from "./Media";
 import { Toggle } from "./ui";
 import AllSides from "./AllSides";
 import AssetPipeline from "./AssetPipeline";
+import NewModel from "./NewModel";
+import { pipeline, type PGalleryItem, type PReferencePic } from "../pipelineApi";
 
 const fmt = (n?: number | null) => (n == null ? "—" : n.toLocaleString());
 const BUDGETS = [["low", "Low", "about 2,000 quads, mobile / background props"], ["medium", "Medium", "about 6,000 quads, most game props"],
@@ -205,6 +207,19 @@ function ModelCard({ m, onOpen, onDelete }: { m: any; onOpen: () => void; onDele
   );
 }
 
+// one tile of the main 3D screen (a pipeline project or a library model). Top level, so re-renders of the page never remount the tiles.
+function GalleryTile({ name, thumb, badge, sub, open }: { name: string; thumb: string | null; badge: string; sub: string; open: () => void }) {
+  return (
+    <button className="card lift group overflow-hidden text-left" onClick={open} title={`Open ${name}`}>
+      <div className="relative aspect-square w-full bg-viewport">
+        {thumb ? <img loading="lazy" src={thumb} className="h-full w-full object-cover" alt={name} /> : <Box size={34} strokeWidth={1.2} className="absolute inset-0 m-auto text-line" />}
+        <span className={`absolute left-2 top-2 rounded px-1.5 py-0.5 text-[10.5px] ${badge === "Project" ? "bg-gold/20 text-gold" : "bg-black/60 text-mute"}`}>{badge}</span>
+      </div>
+      <div className="p-2.5"><div className="truncate text-[13px]">{name}</div><div className="truncate text-[11px] text-faint">{sub}</div></div>
+    </button>
+  );
+}
+
 const ago = (s: number) => (s < 60 ? `${Math.max(0, Math.round(s))}s` : s < 3600 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${Math.floor(s / 3600)}h ${Math.round((s % 3600) / 60)}m`);
 
 /** Builds that are not models yet: queued or running ones (their real stage, phase, progress and last report) and failed ones (the
@@ -274,8 +289,13 @@ function BuildsStrip({ onFinished }: { onFinished: () => void }) {
 
 export default function ThreeDGenerator() {
   const { openModel3d, status, setPage } = useApp();
-  const [view, setView] = useState<"library" | "new" | "model" | "allsides" | "pipeline">("library");
+  const [view, setView] = useState<"library" | "new" | "newmodel" | "model" | "allsides" | "pipeline">("library");
   const [lib, setLib] = useState<any[]>([]);
+  const [gal, setGal] = useState<{ projects: PGalleryItem[]; references: PReferencePic[] }>({ projects: [], references: [] });
+  const [q, setQ] = useState("");
+  const [shelf, setShelf] = useState<"recent" | "projects" | "library" | "references">("recent");
+  const refreshGal = useCallback(() => { pipeline.gallery().then(setGal).catch(() => {}); }, []);
+  const openProject = (pid: string) => { try { localStorage.setItem("pipeline.open", pid); } catch { /* private window */ } setView("pipeline"); };
   const [sel, setSel] = useState<string | null>(null);
   const [detail, setDetail] = useState<any>(null);
   const [file, setFile] = useState<{ id: string; url: string; name: string } | null>(null);
@@ -390,6 +410,7 @@ export default function ThreeDGenerator() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
+  useEffect(() => { if (view === "library") refreshGal(); }, [view, refreshGal]);
   useEffect(() => {
     refreshLib();
     api.capabilities().then((c) => { setCaps(c["3d"]); setMvReady(!!c["3d_mv"]?.available); }).catch(() => {});
@@ -460,32 +481,70 @@ export default function ThreeDGenerator() {
 
   // ------------------------------------------------------------ library: a grid of your models
   if (view === "library") {
+    // Redesign Batch 2: one obvious way in (New model), then everything made so far, searchable. Projects are the pipeline's assets (every
+    // version kept: the model history); Library holds finished game meshes; References are the pictures models were made from.
+    const match = (s: string) => !q.trim() || s.toLowerCase().includes(q.trim().toLowerCase());
+    const projs = gal.projects.filter((p) => match(p.name));
+    const libs = lib.filter((m) => match(String(m.name).replace(/_/g, " ")));
+    const refs = gal.references.filter((r) => match(r.project));
+    const recent = [
+      ...projs.map((p) => ({ key: "p" + p.id, name: p.name, time: p.updated, thumb: p.thumb, badge: "Project", sub: p.status, open: () => openProject(p.id) })),
+      ...libs.map((m) => ({ key: "m" + m.name, name: String(m.name).replace(/_/g, " "), time: m.updated ?? m.created ?? 0,
+        thumb: `/api/3d/${m.name}/preview?style=textured&v=${Math.round(m.updated ?? m.created)}`, badge: "Library", sub: m.game ? "game mesh" : "high poly",
+        open: () => openModel(m.name) })),
+    ].sort((a, b) => b.time - a.time).slice(0, 48);
+    const shelves: [typeof shelf, string, number][] = [["recent", "Recent", recent.length], ["projects", "Projects", projs.length],
+      ["library", "Library", libs.length], ["references", "References", refs.length]];
+    const Tile = GalleryTile;
+    const grid = { gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))" };
+    const empty = lib.length === 0 && gal.projects.length === 0;
     return (
       <div className="page-in flex h-full min-w-0 flex-1 flex-col">
-        <header className="flex h-12 shrink-0 items-center justify-between border-b border-line px-5">
-          <div className="flex items-center gap-2 text-[14px]"><Box size={16} className="text-gold" /><span className="font-medium">3D models</span><span className="text-[12px] text-faint">{lib.length}</span></div>
-          <div className="flex gap-2"><button className="btn !py-1.5 text-xs" onClick={() => setView("pipeline")} title="One asset, stage by stage: reference, HD mesh, inspection, ... every output a version with measured checks"><Layers size={14} /> Asset Pipeline</button>
-          <button className="btn !py-1.5 text-xs" onClick={() => setView("allsides")}><Layers size={14} /> All Sides</button>
-          <button className="btn btn-gold !py-1.5 text-xs" onClick={() => setView("new")}><Plus size={14} /> New model</button></div>
+        <header className="flex h-12 shrink-0 items-center gap-3 border-b border-line px-5">
+          <div className="flex items-center gap-2 text-[14px]"><Box size={16} className="text-gold" /><span className="font-medium">3D models</span></div>
+          <input className="field !w-64 !py-1 text-[12.5px]" placeholder="Search models, projects, references" value={q} onChange={(e) => setQ(e.target.value)} />
+          <div className="ml-auto flex gap-2">
+            <button className="btn-ghost btn !py-1.5 text-xs" onClick={() => setView("allsides")} title="One picture -> six consistent views you fix one by one -> a model"><Layers size={14} /> All Sides</button>
+            <button className="btn-ghost btn !py-1.5 text-xs" onClick={() => setView("new")} title="The older one-step flow: generate, rebuild as a game mesh and bake textures in one go"><Wand2 size={14} /> One-step game mesh</button>
+            <button className="btn btn-gold !px-4 !py-1.5 text-[13px] font-medium" onClick={() => setView("newmodel")}><Plus size={15} /> New model</button>
+          </div>
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto p-6">
           {running && job && <div className="mx-auto mb-5 max-w-xl cursor-pointer" onClick={() => setView("new")}><JobProgress job={job} gpu={gpu} onCancel={() => api.cancelJob(job.id)} /></div>}
           <BuildsStrip onFinished={refreshLib} />
-          {lib.length === 0 ? (
+          {empty ? (
             <div className="fadeup mx-auto mt-16 max-w-md text-center">
               <Box size={44} strokeWidth={1.2} className="mx-auto mb-4 text-line" />
               <h2 className="text-[20px] font-semibold tracking-tight">No 3D models yet</h2>
-              <p className="mt-2 text-[14px] text-mute">Make one from a picture or a description. Every model comes out game-ready: clean quads, baked textures, FBX, OBJ and GLB.</p>
-              <button className="btn btn-gold mx-auto mt-5" onClick={() => setView("new")}><Plus size={15} /> New model</button>
+              <p className="mt-2 text-[14px] text-mute">Start from a picture, several views or a description. You get an untextured model to review first; textures, topology and export come after.</p>
+              <button className="btn btn-gold mx-auto mt-5" onClick={() => setView("newmodel")}><Plus size={15} /> New model</button>
             </div>
           ) : (
-            <div className="stagger grid gap-4" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))" }}>
-              {lib.map((m) => <ModelCard key={m.name} m={m} onOpen={() => openModel(m.name)} onDelete={() => del(m.name)} />)}
-            </div>
+            <>
+              <div className="mb-4 flex gap-1">
+                {shelves.map(([k, l, n]) => <button key={k} onClick={() => setShelf(k)}
+                  className={`rounded-md px-3 py-1 text-[12.5px] ${shelf === k ? "bg-raised text-ink" : "text-mute hover:text-ink"}`}>{l} <span className="text-faint">{n}</span></button>)}
+                {shelf === "projects" && <button className="btn-ghost btn ml-auto !py-1 text-xs" onClick={() => setView("pipeline")} title="Every project with its stages and versions"><Layers size={13} /> Open the Asset Pipeline</button>}
+              </div>
+              {shelf === "recent" && <div className="stagger grid gap-4" style={grid}>{recent.map(({ key, ...it }) => <Tile key={key} {...it} />)}</div>}
+              {shelf === "projects" && <div className="stagger grid gap-4" style={grid}>{projs.map((p) => <Tile key={p.id} name={p.name} thumb={p.thumb} badge="Project"
+                sub={`${p.status}${p.generator ? ` · ${p.generator}` : ""}`} open={() => openProject(p.id)} />)}</div>}
+              {shelf === "library" && <div className="stagger grid gap-4" style={grid}>{libs.map((m) => <ModelCard key={m.name} m={m} onOpen={() => openModel(m.name)} onDelete={() => del(m.name)} />)}</div>}
+              {shelf === "references" && <div className="stagger grid gap-4" style={grid}>{refs.map((r) => (
+                <button key={r.version_id + r.view} className="card lift overflow-hidden text-left" onClick={() => openProject(r.project_id)} title={`Open ${r.project}`}>
+                  <img loading="lazy" src={r.url} className="aspect-square w-full bg-viewport object-contain" alt={r.project} />
+                  <div className="p-2.5"><div className="truncate text-[13px]">{r.project}</div><div className="text-[11px] capitalize text-faint">{r.view}</div></div>
+                </button>))}</div>}
+              {((shelf === "recent" && !recent.length) || (shelf === "projects" && !projs.length) || (shelf === "library" && !libs.length) || (shelf === "references" && !refs.length))
+                && <div className="mt-10 text-center text-[13px] text-faint">{q ? "Nothing matches the search." : "Nothing here yet."}</div>}
+            </>
           )}
         </div>
       </div>
     );
+  }
+  if (view === "newmodel") {
+    return <NewModel onBack={() => setView("library")} onStarted={(pid) => openProject(pid)} />;
   }
 
   // ------------------------------------------------------------ new model

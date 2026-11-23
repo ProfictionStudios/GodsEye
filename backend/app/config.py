@@ -101,6 +101,7 @@ _defaults = {
     "ai_manager": {},     # AI Agent Manager: active/default provider, local-only mode, routing, per-provider settings (keys are NOT here: DPAPI secrets)
     "models3d": {},       # 3D Generation Models: default single-picture / multi-view backend (see aimanager/models3d.py)
     "pipeline": {},       # 3D Asset Pipeline: {"tripo_enabled": false} (the optional Tripo cloud provider is off by default; key = DPAPI secret)
+    "workspace_agents": {},   # the AI agent each workspace uses (pipeline/agent.py): {"model3d": "auto" | "model:<key>" | "cli:<id>", ...}
     "core": {},           # AI core (app/core): role pins, model overrides, extra providers, skills, remote access, auto_resume, approval timeout
     "code_recent": [],   # project folders opened in the Code tab  # per-agent opt-in to send prompts to other signed-in AI CLIs (Claude Code, Codex, Kimi)
 }

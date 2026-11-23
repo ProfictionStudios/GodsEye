@@ -51,6 +51,21 @@ export type PTripo = { enabled: boolean; has_key: boolean; local_only: boolean; 
 export type PNew = { name: string; category: string; input_mode: string; target: string; topology: string; poly_budget: number | null;
   texture: string; segmentation: boolean; rig: boolean };
 
+// redesign Batch 2: the AI agent of each workspace (separate from the generation model) and the New Model workspace
+export type PAgent = { id: string; name: string; provider: string; model: string | null; local: boolean; vision: boolean;
+  context: number | null; status: string; reason: string };
+export type PGenerator = { key: string; provider: string; name: string; where: "local" | "cloud"; modes: string[]; pictures: string;
+  colours: boolean; view_resolution: boolean; poly_target: boolean; time: string; note: string; available: boolean; reason: string };
+export type PNewModelOptions = { generators: PGenerator[]; agent: string; agents: PAgent[]; categories: string[]; targets: string[] };
+export type PNewModel = { name: string; prompt: string; views: Record<string, string>; generator: string; mode: string; textures: string;
+  agent: string; category: string; target: string; topology: string; poly_budget: number | null; isolate: string; variants: number;
+  view_mp: number | null };
+export type PNewModelResult = { project: PProject; reference_run: PRun; started: boolean; stopped?: string; stage?: string;
+  generator?: string; agent?: string };
+export type PGalleryItem = { id: string; name: string; updated: number; thumb: string | null; status: string; generator: string | null;
+  textures: string | null };
+export type PReferencePic = { project_id: string; project: string; version_id: string; url: string; view: string; created: number };
+
 export const ACTIVE = new Set(["PENDING", "RUNNING", "VALIDATING"]);
 
 export const pipeline = {
@@ -76,4 +91,11 @@ export const pipeline = {
   tripo: () => j<PTripo>("/api/pipeline/tripo"),
   setTripo: (b: { enabled?: boolean; key?: string; remove_key?: boolean }) => post<PTripo>("/api/pipeline/tripo", b),
   file: (vid: string, role: string) => `/api/pipeline/versions/${vid}/file/${role}`,
+  agents: () => j<{ workspaces: Record<string, string>; choices: Record<string, string>; agents: PAgent[] }>("/api/pipeline/agents"),
+  setAgent: (workspace: string, agent: string) => post<{ choices: Record<string, string> }>(`/api/pipeline/agents/${workspace}`, { agent }),
+  newModelOptions: () => j<PNewModelOptions>("/api/pipeline/new-model/options"),
+  picturePrompt: (description: string, agent: string) =>
+    post<{ prompt: string; notes: string[]; agent: string; model: string; note: string }>("/api/pipeline/new-model/picture-prompt", { description, agent }),
+  newModel: (b: PNewModel) => post<PNewModelResult>("/api/pipeline/new-model", b),
+  gallery: () => j<{ projects: PGalleryItem[]; references: PReferencePic[] }>("/api/pipeline/gallery"),
 };

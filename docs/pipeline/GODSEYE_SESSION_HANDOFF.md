@@ -45,6 +45,31 @@ Then:
 
 ## 4. Next step
 
+### The 3D generation redesign (user brief, 23 Nov 2026)
+
+**Status**
+- Batch 1 (audit): done. [GODSEYE_REDESIGN_AUDIT.md](GODSEYE_REDESIGN_AUDIT.md).
+- Batch 2 (New Model workspace): done and tested live. Architecture §3.16. Progress table: [GODSEYE_REDESIGN_PROGRESS.md](GODSEYE_REDESIGN_PROGRESS.md).
+
+**Where the code is**
+- Backend: `pipeline/agent.py`, `pipeline/newmodel.py`.
+- Frontend: `NewModel.tsx`, `AgentSelect.tsx`, and the main screen in `ThreeD.tsx`.
+
+**Next: Batch 3 (geometry and topology)**
+- manual / automatic operation checklist;
+- Blender decimate, planar and limited dissolve as versions with actual counts;
+- inspection views;
+- polygon presets;
+- the TRELLIS.2 texture branch (#58).
+
+**Batch 5 must fix the Unity texture artefacts (#63):** padding of empty texels, and seams.
+
+**Live test project:** "treasure chest" `e360ea96385c44bd` (New Model test). HD mesh v1 waits for the user's approval; approvals are the user's.
+
+**Restarting:** `backend\restart.ps1` started from the tool with `Start-Process -Wait` never returns, because it waits for the server it started. Run it without `-Wait`.
+
+### Earlier pipeline batches
+
 Batches 2 and 3 are done (architecture §3.7 and §3.8). The UI is `frontend/src/components/AssetPipeline.tsx`; the tests are in `backend/tests/test_pipeline.py`.
 
 Batch 4 is done (architecture §3.9): repair stage, rollback, restore, self-intersections, cavity test, library import, and the thickened-skin rebuild route.

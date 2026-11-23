@@ -498,6 +498,52 @@ Correction to §1 and earlier handoffs: **Hunyuan3D 2.1 PBR paint is not install
 - **Watertight base:** remeshed finer (½, ⅓ voxel) when the base itself has holes.
 - **UI "Model versions":** every version with a model in one dropdown, with a 3D view, download, "Use this one" (approve) and "Join all parts" (parts-edit merge into a new version).
 
+## 3.16 Redesign Batch 2: the New Model workspace and per-workspace agents (23 Nov 2026)
+
+The user's redesign brief (audit: [GODSEYE_REDESIGN_AUDIT.md](GODSEYE_REDESIGN_AUDIT.md), progress: [GODSEYE_REDESIGN_PROGRESS.md](GODSEYE_REDESIGN_PROGRESS.md)) puts a simple front door on this pipeline.
+
+**Agent per workspace** (`pipeline/agent.py`)
+- The AI agent plans, writes specs and prompts, and reviews. It is separate from the generation model and never claims to make geometry.
+- Ids:
+  - `auto`: local Qwen through routing, exactly as before;
+  - `model:<registry key>`: an Ollama model on this PC or another host, or an OpenAI-compatible endpoint (keys stay in the backend);
+  - `cli:<id>`: Claude Code, Codex, Kimi, Gemini CLI or OpenCode through `agents.py`. Read-only in the scratch folder, text only; the answer says how many pictures were not sent.
+- Each workspace's choice is stored in settings `workspace_agents` (model3d, reference, texture, texture_fix, rig, motion, video, cad).
+- `context.ask` routes a stage's request to its workspace's agent:
+  - texture → texture;
+  - rig and animation → rig;
+  - everything else → model3d.
+- An agent that cannot run raises `AgentError` with the reason. Nothing switches to another agent.
+- API:
+  - `GET /api/pipeline/agents` (workspaces, choices, every agent with status, local/cloud, pictures yes/no, context);
+  - `POST /api/pipeline/agents/{workspace}`.
+
+**New Model** (`pipeline/newmodel.py`)
+- `GET /api/pipeline/new-model/options`: the generation models and what each really does.
+  - `local_single`: TRELLIS.2 + Pixal3D. Image and text modes; makes its own colours.
+  - `local_multi`: Hunyuan3D 2.0 multi-view. Missing views are drawn by MiniMax H3 at `view_mp`, 1.0 MP by default; that value used to be fixed in `jobs.py`, now it is a real parameter passed through `LocalHDMesh`.
+  - `tripo_hd` and `tripo_smart`: cloud. Smart Mesh takes a polygon target.
+  - Each comes with its availability and reason.
+- `POST /api/pipeline/new-model/picture-prompt`: Text to 3D, step 1. The agent writes the picture prompt; the frontend then runs the existing `/api/jobs/image` and the user keeps or redoes the picture.
+- `POST /api/pipeline/new-model`:
+  1. validates generator, mode, textures and agent (409 with the reason, never a switch);
+  2. creates the project;
+  3. runs the reference stage.
+  - **Only if every reference gate passed**, it approves that version, with the note that pressing Generate was the user's approval. A failing reference returns `started: false` and the reason; nothing is generated.
+  - Then a background task: the agent writes the spec (a failure is recorded and generation continues), then the geometry run(s) start (1–4 variants). They run one after the other, so a local agent and the 3D generator never hold the GPU together.
+  - Textures are never generated here. `textures: off` (default) opens the model untextured (Solid). `generator` shows TRELLIS.2's own colours, as a draft.
+- `GET /api/pipeline/gallery`: projects (thumbnail, status, generator) and every reference picture, for the main 3D screen.
+
+**Frontend**
+- `NewModel.tsx`:
+  - **Reference (left):** Image / Multi-view / Text modes; drop, click or paste anywhere; four view slots; Replace and Remove; the agent writes the picture prompt; pictures made are shown to pick from.
+  - **Configuration (right):** AI agent (`AgentSelect.tsx`), 3D generation model, generation mode, quality (variants, drawn-view resolution only where real), geometry (polygon target only for Smart Mesh), texture generation (Off by default), Advanced folded.
+- `ThreeD.tsx` main screen:
+  - **New model** as the primary button; search;
+  - shelves: Recent, Projects (model history), Library (generated assets), References;
+  - the older one-step flow stays as "One-step game mesh".
+- `InspectViewer` takes `initialLook`; geometry of a textures-off project opens in Solid.
+
 ## 4. Batches
 
 | Batch | Delivers | Done when (tests) |

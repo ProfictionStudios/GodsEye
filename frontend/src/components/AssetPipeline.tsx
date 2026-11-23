@@ -779,6 +779,8 @@ const KIND_LABEL: Record<string, string> = {
   animation: "Animated", export: "Exported",
 };
 
+const GEOMETRY_KINDS = ["hd_mesh", "prod_mesh", "repaired_mesh", "retopo_mesh", "parts", "uv"];
+
 function ModelVersions({ d, busy, onApprove, onJoin }: { d: PDetail; busy: boolean; onApprove: (vid: string) => void;
   onJoin: (vid: string, parts: string[]) => void }) {
   const all = d.stages.flatMap((s) => s.versions).filter((v) => v.files.some((f) => f.role === "mesh" && /\.(glb|gltf)$/i.test(f.name)));
@@ -806,7 +808,8 @@ function ModelVersions({ d, busy, onApprove, onJoin }: { d: PDetail; busy: boole
           title="Join every part back into one piece as a new version (the split version is kept)">Join all parts</button>}
       </div>
       <div className="mt-1 text-[11.5px] text-mute">{v.summary?.split("[")[0] || ""}</div>
-      <InspectViewer key={v.id} url={pipeline.file(v.id, "mesh")} className="mt-2 h-[420px]" />
+      <InspectViewer key={v.id} url={pipeline.file(v.id, "mesh")} className="mt-2 h-[420px]"
+        initialLook={d.project.state?.new_model?.textures === "off" && GEOMETRY_KINDS.includes(v.kind) ? "solid" : "textured"} />
       <div className="mt-1 text-[11px] text-faint">{all.length} version(s) with a model. Nothing is overwritten: every stage adds a version, so the original AI mesh is always here. {mesh.name}</div>
     </div>
   );
@@ -891,7 +894,10 @@ export default function AssetPipeline({ onBack }: { onBack: () => void }) {
     try { if (sel) localStorage.setItem("pipeline.open", sel); } catch { /* private window */ }
     if (sel) load(sel); else setD(null);
   }, [sel, load]);
-  const anyActive = !!d?.stages.some((s) => s.latest_run && ACTIVE.has(s.latest_run.state));
+  // also poll while a New Model project waits for its generation to start (the agent writes the spec first; no run exists yet)
+  const nmWaiting = !!d?.project.state?.new_model && !d.stages.some((s) => (s.stage === "hd_mesh" || s.stage === "prod_mesh") && s.latest_run)
+    && Date.now() / 1000 - d.project.created < 900;
+  const anyActive = !!d?.stages.some((s) => s.latest_run && ACTIVE.has(s.latest_run.state)) || nmWaiting;
   useEffect(() => {
     if (!sel || !anyActive) return;
     const t = setInterval(() => load(sel), 3000);
@@ -940,8 +946,17 @@ export default function AssetPipeline({ onBack }: { onBack: () => void }) {
                       {sp && [sp.category, sp.target, sp.input_mode.replace("_", " "), sp.topology, sp.poly_budget ? `${sp.poly_budget.toLocaleString()} faces` : "", sp.texture === "none" ? "no textures" : "PBR",
                         sp.segmentation ? "parts" : "", sp.rig ? "rig" : ""].filter(Boolean).map((x) => <span key={x} className="rounded bg-raised px-1.5 py-0.5 text-[11px] text-mute">{x}</span>)}
                       <button className="btn ml-auto !py-1 text-xs" disabled={specBusy} onClick={() => writeSpec(!!sp?.spec?.summary)}>
-                        {specBusy ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />} {sp?.spec?.summary ? "Rewrite spec" : "Write spec with Demon"}</button>
+                        {specBusy ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />} {sp?.spec?.summary ? "Rewrite spec" : "Write spec with the agent"}</button>
                     </div>
+                    {d.project.state?.new_model && (() => { const nm = d.project.state.new_model;
+                      const geo = d.stages.find((s) => s.stage === "hd_mesh" || s.stage === "prod_mesh");
+                      const r = geo?.latest_run;
+                      return <div className="mt-2 rounded-lg border border-gold/25 bg-gold/5 px-3 py-2 text-[12px] text-mute">
+                        Made with <b className="text-ink">New model</b>: {nm.mode} mode, agent {nm.agent === "auto" ? "Qwen (local)" : nm.agent},
+                        textures {nm.textures === "off" ? "off (untextured; the Texture stage makes them later)" : "shown from the generator (a draft)"}.
+                        {" "}{!r ? "The agent is writing the spec; the model starts right after." : r.state === "RUNNING" ? `Generating: ${r.job?.message || "running"}.`
+                          : r.state === "WAITING_FOR_USER" ? "The model is ready: review it below, then approve it to continue." : `Generation: ${r.state.toLowerCase().replace(/_/g, " ")}.`}
+                      </div>; })()}
                     {sp?.spec?.summary ? (
                       <div className="mt-2 text-[12px] text-mute">
                         <div className="text-ink">{sp.spec.summary}</div>
@@ -949,7 +964,7 @@ export default function AssetPipeline({ onBack }: { onBack: () => void }) {
                         {Array.isArray(sp.spec.risks) && sp.spec.risks.length > 0 && <div className="mt-1 text-warn">Risks: {sp.spec.risks.join("; ")}</div>}
                         <div className="mt-1 text-[11px] text-faint">Written once by {sp.spec_model}; later stages read it from the project instead of asking again.</div>
                       </div>
-                    ) : <div className="mt-2 text-[12px] text-faint">No spec details yet. Demon writes them once from these fields and the approved picture.</div>}
+                    ) : <div className="mt-2 text-[12px] text-faint">No spec details yet. The 3D workspace's AI agent writes them once from these fields and the approved picture.</div>}
                   </div>
                   <ModelVersions key={d.project.id} d={d} busy={busy} onApprove={(vid) => act(() => pipeline.approve(vid, "chosen in Model versions"))}
                     onJoin={(vid, parts) => act(() => pipeline.partsEdit(vid, [{ op: "merge", parts, name: "joined" }]))} />

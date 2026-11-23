@@ -10,10 +10,11 @@ const VIEWS: { dir: ViewDir; label: string }[] = [
   { dir: "top", label: "Top" }, { dir: "bottom", label: "Bottom" },
 ];
 
-export default function InspectViewer({ url, className = "h-[420px]" }: { url: string; className?: string }) {
+export default function InspectViewer({ url, className = "h-[420px]", initialLook = "textured" }: { url: string; className?: string;
+  initialLook?: "textured" | "solid" | "wire" }) {
   const [view, setView] = useState<{ dir: ViewDir; n: number }>({ dir: "persp", n: 0 });
   const [reset, setReset] = useState(0);
-  const [look, setLook] = useState<"textured" | "solid" | "wire">("textured");
+  const [look, setLook] = useState<"textured" | "solid" | "wire">(initialLook);
   const [stats, setStats] = useState(true);
   const [bounds, setBounds] = useState(false);
   const [info, setInfo] = useState<ViewerInfo | null>(null);

@@ -1,5 +1,16 @@
 # Test results
 
+## Redesign Batch 2: New Model workspace (23 Nov 2026)
+
+| Test | Where | Result |
+|---|---|---|
+| `tests/test_newmodel.py`, 10 tests | backend | Pass. Covered:<br>• the agent choice is per workspace and persisted;<br>• CLI agents get text only and say so;<br>• an agent that cannot run raises an error, with no switch;<br>• stage requests go to the workspace's agent;<br>• New Model validates before creating anything and refuses an agent that cannot run;<br>• Generate approves only a passing reference and starts the geometry chain;<br>• a failing reference stops everything;<br>• the drawn-view resolution reaches the job |
+| Full backend suite | backend | First run: 254 passed, 2 failed. The spec test's stand-in did not take the new `agent_id` argument, now passed only when given. The region-edit test passed when rerun alone; it had run during a backend restart. **Second run: 256 passed** (7 min 52 s) |
+| Main 3D screen | built-in browser, 1440×900 | New model button, search, and Recent (23) / Projects / Library / References shelves. **Bug found and fixed:** tiles stayed invisible because a component defined inside the render remounted every 5 s and restarted the fade-in |
+| New Model workspace | built-in browser | Two panels. Multi-view disabled for TRELLIS.2. Agent list: local Qwen, 5 Ollama models, Claude Code, Codex, Kimi; Gemini CLI and OpenCode disabled (not installed). Models: TRELLIS.2 and Hunyuan3D multi-view; Tripo disabled (not set up). Pasting a picture fills the front slot. Hunyuan3D: four slots, "Missing: left, back, right", Drawn views 1.0 MP, generator colours disabled |
+| **Generate, live** ("treasure chest", project `e360ea96385c44bd`) | real backend, RTX 3090 | Reference: 5 checks passed, approved with the New Model note. Spec by qwen3.8:27b. HD mesh run: job queued 10 s after Generate, TRELLIS.2 done in 8 min 39 s, 12 checks, every gate passed (2 open edges and 1 non-manifold edge reported). Waiting for the user's approval. The Model versions viewer opened in **Solid** |
+| **Found and fixed:** topology | live | The form sent topology "quad" for every model. It now sends "auto" unless the model takes a polygon target |
+
 ## PartLLM trial on the ranger (23 Nov 2026)
 
 Run outside God's Eye, with PartLLM's own code (Windows change: `sdpa` in place of flash-attn). Details: [GODSEYE_PART_MODELS_RESEARCH.md](GODSEYE_PART_MODELS_RESEARCH.md#partllm-on-the-ranger-test-b-23-nov-2026).

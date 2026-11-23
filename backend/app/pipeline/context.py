@@ -83,8 +83,17 @@ def compile_stage(pid: str, stage: str, inputs: list[str] | None = None, model: 
             "excluded": ["chat history", "other projects", "older versions not used as inputs", "mesh and texture file contents"]}
 
 
-async def ask(pid: str, stage: str, task: str, inputs: list[str] | None = None, num_ctx: int = 8192) -> dict:
-    """One Qwen request for one stage: the compiled context plus the task, answered as JSON."""
+async def ask(pid: str, stage: str, task: str, inputs: list[str] | None = None, num_ctx: int = 8192, agent_id: str | None = None) -> dict:
+    """One request for one stage: the compiled context plus the task, answered as JSON. The agent is the stage's workspace choice
+    (pipeline/agent.py; 'auto' = local Qwen, exactly as before) unless agent_id names one."""
+    from . import agent as AG
+    aid = agent_id or AG.choice(AG.workspace_for_stage(stage))
+    if aid != "auto":
+        pkg = compile_stage(pid, stage, inputs, None)
+        imgs = [b64(p)[0] for p in pkg["attachments"]]
+        res = await AG.ask_json(aid, f"Project context (JSON):\n{pkg['text']}\n\nTask: {task}", imgs, num_ctx)
+        return {"model": res["model"], "agent": aid, "answer": res["answer"], "tokens": pkg["tokens"], "pictures": res["pictures_sent"],
+                "note": res.get("note") or ""}
     model = await routing.pick_name(ROUTE)
     await routing.make_room(model)
     pkg = compile_stage(pid, stage, inputs, model)
@@ -102,7 +111,7 @@ async def ask(pid: str, stage: str, task: str, inputs: list[str] | None = None, 
         answer = json.loads(content)
     except ValueError:
         answer = {"raw": content[:2000]}
-    return {"model": model, "answer": answer, "tokens": pkg["tokens"], "pictures": len(imgs)}
+    return {"model": model, "agent": "auto", "answer": answer, "tokens": pkg["tokens"], "pictures": len(imgs), "note": ""}
 
 
 SPEC_TASK = ("Write the asset specification for this project from its fields and its reference picture (if attached). Keys: summary "
@@ -111,7 +120,7 @@ SPEC_TASK = ("Write the asset specification for this project from its fields and
              "notes_for_generation (array). Describe only what the fields and picture show.")
 
 
-async def make_spec(pid: str, force: bool = False) -> dict:
+async def make_spec(pid: str, force: bool = False, agent_id: str | None = None) -> dict:
     """The spec details are written once by Qwen and stored; later stages read them from the database instead of asking again."""
     sp = store.spec(pid)
     if not sp:
@@ -119,10 +128,12 @@ async def make_spec(pid: str, force: bool = False) -> dict:
     if sp.get("spec") and not force:
         return {"spec": sp, "reused": True}
     stage = "reference" if not store.current(pid, "reference") else "hd_mesh"
-    res = await ask(pid, stage, SPEC_TASK)
+    res = await ask(pid, stage, SPEC_TASK, **({"agent_id": agent_id} if agent_id else {}))
     store.set_spec_details(pid, res["answer"], res["model"])
-    memory.event(pid, "decision", f"asset spec written by {res['model']}", {"tokens": res["tokens"]})
-    return {"spec": store.spec(pid), "reused": False, "model": res["model"], "tokens": res["tokens"]}
+    memory.event(pid, "decision", f"asset spec written by {res['model']}" + (f" ({res['note']})" if res.get("note") else ""),
+                 {"tokens": res["tokens"], "agent": res.get("agent"), "pictures": res.get("pictures")})
+    return {"spec": store.spec(pid), "reused": False, "model": res["model"], "agent": res.get("agent"), "note": res.get("note") or "",
+            "tokens": res["tokens"]}
 
 
 def deterministic_summary(rid: str) -> str:

@@ -6,10 +6,11 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from ..projectmemory import memory
-from . import compare, context, providers, runner, states as S, store, tripo  # noqa: F401  tripo / compare register job kinds
+from . import compare, context, newmodel, providers, runner, states as S, store, tripo  # noqa: F401  tripo / compare register job kinds
 from .stages import CATEGORIES, INPUT_MODES, STAGES, TARGETS, workflow
 
 router = APIRouter()
+router.include_router(newmodel.router)     # New Model workspace + per-workspace agents (redesign Batch 2)
 
 
 class NewProject(BaseModel):
@@ -127,7 +128,7 @@ async def pipeline_spec(pid: str, force: bool = False):
     try:
         return await context.make_spec(pid, force)
     except Exception as e:  # noqa
-        raise HTTPException(503, f"Demon could not write the spec: {type(e).__name__}: {e}")
+        raise HTTPException(503, f"the agent could not write the spec: {type(e).__name__}: {e}")
 
 
 @router.get("/api/pipeline/projects/{pid}/context/{stage}")
