@@ -85,7 +85,12 @@ Batch 10 ran on 23 Nov 2026 and is **not complete** ([GODSEYE_REGRESSION.md](GOD
 1. **Character segmentation:**
    - split along the rig check's landmarks (head at the neck, arms at the armpits, legs at the crotch);
    - cap the branching cuts (#23), so parts are closed and do not cross.
-2. **Semantic parts (hair, eyes, eyebrows):** no local model is installed. Options are an optional Tripo semantic segmentation provider (v2, cloud) or a local part model. The local candidates were researched on 23 Nov 2026 ([GODSEYE_PART_MODELS_RESEARCH.md](GODSEYE_PART_MODELS_RESEARCH.md)): PartLLM first (segments by part name), then Hunyuan3D-Part (X-Part) and StdGEN. **PartLLM was installed** (user's yes) in `D:\GodsEyeTools\partllm`, with sdpa in place of flash-attn ([partllm_windows.patch](partllm_windows.patch)). It was tried on the ranger: **not good enough**. Hair was right in 1 of 6 runs; eyes and eyebrows were only patches; 16-name lists loop; each run used 17–28 GB. Its automatic mode splits clothing well (gloves, boots, pants, pouch). It is not wired into God's Eye. Next: Hunyuan3D-Part or StdGEN, research only until the user says yes. **Ask the user before any download.**
+2. **Semantic parts (hair, eyes, eyebrows):** no local model is installed. Options are an optional Tripo semantic segmentation provider (v2, cloud) or a local part model. The local candidates were researched on 23 Nov 2026 ([GODSEYE_PART_MODELS_RESEARCH.md](GODSEYE_PART_MODELS_RESEARCH.md)): PartLLM first (segments by part name), then Hunyuan3D-Part (X-Part) and StdGEN. **PartLLM was installed** (user's yes) in `D:\GodsEyeTools\partllm`, with sdpa in place of flash-attn ([partllm_windows.patch](partllm_windows.patch)). It was tried on the ranger: **not good enough**. Hair was right in 1 of 6 runs; eyes and eyebrows were only patches; 16-name lists loop; each run used 17–28 GB. Its automatic mode splits clothing well (gloves, boots, pants, pouch). It is not wired into God's Eye. **Hunyuan3D-Part was researched** (see the research doc):
+- X-Part generates complete parts, but they are automatic, not by name.
+- It runs out of memory even on 95 GB GPUs as released; nobody has reported it on 24 GB.
+- Eyes are unlikely.
+
+Proposed next: P3-SAM alone (0.45 GB) on the ranger, after the user's yes. **Ask the user before any download.**
 3. **Double-layered cape:** bake from a cleaned source (merge the double layer), or limit the bake's ray distance on thin sheets.
 
 Other test assets: the adventurer `ba2dea0ffa814c4c` (rigged, animated, exported); the rock and the fan (static, textured; their textures wait for the user's approval).

@@ -130,6 +130,70 @@ Evidence:
 - **Never tested:** the authors' flash-attn configuration. That needs Linux or WSL, so whether the Windows change costs quality is unknown.
 - **Worth keeping:** the automatic mode's body split. Gloves, boots, pants and pouch are clothing parts that the skeleton-based `segment_body` cannot name.
 
+## Hunyuan3D-Part (P3-SAM + X-Part), checked 23 Nov 2026
+
+Read from:
+- the [repository](https://github.com/Tencent-Hunyuan/Hunyuan3D-Part): READMEs, LICENSE, requirements, config, code;
+- the [Hugging Face files](https://huggingface.co/tencent/Hunyuan3D-Part/tree/main), including the safetensors headers, read without downloading the weights;
+- issues [#9](https://github.com/Tencent-Hunyuan/Hunyuan3D-Part/issues/9), [#14](https://github.com/Tencent-Hunyuan/Hunyuan3D-Part/issues/14) and [#18](https://github.com/Tencent-Hunyuan/Hunyuan3D-Part/issues/18).
+
+Nothing was downloaded.
+
+**What it does**
+- **P3-SAM** segments any mesh into parts automatically, or from a clicked point, and gives each part a box.
+- **X-Part** then **generates every part as its own complete mesh**: a diffusion model, 50 steps, decoded on a 512 grid. This means hidden surfaces are filled in, such as the head under the hair.
+- The public release is a "light version"; the full X-Part is only in Tencent's Hunyuan3D Studio, which is cloud.
+- **No part names:** God's Eye cannot ask for "hair" or "eyes". Parts come out automatically, and God's Eye would have to decide which one is the hair.
+
+**Licence: Tencent Hunyuan 3D-Part Community Licence**
+- It does not apply in the EU, the UK or South Korea. The user is outside those (the same as for MiniMax).
+- Commercial use is allowed under 1 million monthly active users.
+- Tencent claims no rights in outputs. Outputs must not be used to improve other AI models.
+- **Sonata catch:** P3-SAM's code downloads Meta's [Sonata](https://github.com/facebookresearch/sonata) weights (434 MB). Those weights are **CC-BY-NC 4.0, non-commercial**; only Sonata's code is Apache 2.0.
+  - P3-SAM then overwrites all 453 Sonata tensors with Tencent's own copy from `p3sam.safetensors` (checked in the file header).
+  - Building Sonata from its config instead skips that download.
+
+**Size:** 9.5 GB, not gated, a fine-tune of Hunyuan3D-2.1.
+
+| File | Parameters | Size |
+|---|---|---|
+| DiT | 3.3 B, bf16 | 6.63 GB |
+| Conditioner | 768 M | 1.76 GB |
+| Shape VAE | | 0.66 GB |
+| P3-SAM | 113 M, fp32 | 0.45 GB |
+
+None of it is already on this PC: ComfyUI's models, the Hugging Face cache and `D:\GodsEyeTools` were searched.
+
+**Memory is the blocker**
+- As released, it runs out of memory on a **95 GB H20 and on an H100** (issue #9, Oct–Dec 2025). The cause is P3-SAM's box step: 100,000 sampled points with 64 prompts per batch.
+- Reported fixes:
+  - 10,000 points: under 48 GB;
+  - 4 prompts per batch: P3-SAM alone runs on a 24 GB GPU (issue #18, with a 32 GB RTX 5090 confirmed).
+- **Nobody has reported the full X-Part pipeline on 24 GB**, and an A6000 (48 GB) user could not run it.
+- The demo also moves the whole pipeline to float32. That doubles the DiT to about 13 GB before any work starts.
+
+**Windows**
+- Sonata asserts flash-attn: the same blocker as PartLLM. Their own code has the switch, commented out (`ckpt["config"]['enable_flash'] = False`).
+- Hard-coded `/root/...` paths need the issue #18 fix.
+- `fpsample` 1.0.2 has no Windows wheel; 0.3.3 does.
+- Windows wheels exist for spconv-cu124, PyG (torch 2.4 cu124 and 2.8 cu128), pymeshlab 2023.12.post3 and numba.
+- The DiT uses PyTorch's own attention.
+- Tested by the authors on Python 3.10 with torch 2.4 cu124.
+
+**Fit for Test B**
+- **Hair:** possible. If P3-SAM boxes the bun or hair as a part, X-Part makes it a closed mesh, with a complete head under it.
+- **Eyes and eyebrows:** unlikely. They would have to be parts P3-SAM finds; the ranger's eyes are sculpted into the face. No model here invents eyeballs the shape does not have.
+- **A new mesh:** X-Part's output is generated, not a split of the approved mesh. It would be a new version that must pass the usual fidelity checks against its source (outline, see-through holes), and it never replaces approved geometry.
+
+**Verdict: possible for hair, unlikely for eyes, and risky on memory.**
+
+**Cheapest real test:** P3-SAM alone.
+- It is 0.45 GB (`p3sam/p3sam.safetensors`), Sonata built from config, with the issue #18 batch fix.
+- The test shows whether its automatic parts isolate the ranger's hair, eyes or eyebrows at all.
+- Only if they do is X-Part worth its 9 GB and the memory work.
+
+## The PartLLM install
+
 **Install kept** under `D:\GodsEyeTools\partllm` (18.3 GB, plus uv's cache of 8.3 GB in `D:\GodsEyeTools\_download\uv-cache`, which `uv cache clean` can empty). Delete the folder to free the space. Nothing in God's Eye uses it yet.
 
 **Next step, only after the user's yes:** read the exact sizes, VRAM needs and Windows support of the chosen model, then download it once into the model store (no duplicates) and wire it as an optional segmentation provider, measured like every other stage.
