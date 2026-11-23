@@ -13,7 +13,12 @@ Updated 23 Nov 2026, at the end of Batch 10 (the regression: see [GODSEYE_REGRES
 - Its licence excludes the EU, UK and South Korea.
 - Its Sonata start-up weights are non-commercial; they can be skipped.
 
-Proposed next test: P3-SAM alone (0.45 GB). StdGEN is the other option. Ask before downloading anything |
+**P3-SAM was installed and tried the same day.**
+- It runs in 6.6 GB.
+- The bun came out as its own part on the retopo but not on the HD mesh.
+- No eyes or eyebrows in any run.
+
+Neither local segmenter can find eyes or eyebrows that are only sculpted bumps. They need a source mesh with that geometry, or a generator that adds it. The remaining options are Tripo's cloud segmentation (optional, credits) and StdGEN (hair only). Ask before downloading anything |
 | 53 | **Test B partial: texture.** After the shape-only fix, ΔE median is 6.9, but the ranger's front shows light patches on the right half of the cape | The HD source has 34,049 non-manifold edges (a double-layered cape); the bake takes the wrong layer there | Bake from a cleaned source (merge the double layer), or limit the bake's ray distance per part |
 | 54 | The reference comparison's colour ΔE compares a flat render with a lit picture: about 4 is the floor on a good match (front of the ranger 3.8), so ΔE is relative, not absolute | Lighting in the pictures | De-lighting the pictures before comparing |
 | 55 | The regression runner approves versions as the test operator (labelled "regression"); the test projects A, B and C have runner approvals, not the user's | Automation | The user reviews the test projects or deletes them |

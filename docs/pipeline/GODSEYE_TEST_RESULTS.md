@@ -11,6 +11,8 @@ Run outside God's Eye, with PartLLM's own code (Windows change: `sdpa` in place 
 | Hair, eyes and eyebrows as parts on the ranger (6 runs) | **Not good enough**. Hair right once (the bun, 16 names), wrong in the other runs. Eyes and eyebrows are surface patches at best. 16-name lists loop. Head-only crops are worse |
 | Body parts with automatic names | Clean gloves, arms, boots, pants, head and pouch. Torso, scarf and cape lumped together |
 | Memory and time | 16.9–27.9 GB per run (over 24 GB: system RAM overflow), 61–398 s per run, plus 107–157 s to load |
+| **P3-SAM** (Hunyuan3D-Part's segmenter, 0.45 GB, Sonata built from config) on the ranger | Runs in 6.6 GB. HD: 309 s, 15 parts, the head and bun one part. Retopo: 22 s, 7 parts, **the bun separate**. No eyes or eyebrows in any run |
+| P3-SAM with NumPy 2.4 | **Crash** (int divide by zero in spconv's core). NumPy 1.26.4 fixes it |
 
 ## Batch 10 (23 Nov 2026)
 

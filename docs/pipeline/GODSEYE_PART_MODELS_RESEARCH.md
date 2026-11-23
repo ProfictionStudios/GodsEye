@@ -192,6 +192,49 @@ None of it is already on this PC: ComfyUI's models, the Hugging Face cache and `
 - The test shows whether its automatic parts isolate the ranger's hair, eyes or eyebrows at all.
 - Only if they do is X-Part worth its 9 GB and the memory work.
 
+## P3-SAM on the ranger, 23 Nov 2026 (user approved the 0.45 GB download)
+
+**Install**, under `D:\GodsEyeTools\hy3dpart`:
+
+| Folder | What |
+|---|---|
+| `src` | [Tencent-Hunyuan/Hunyuan3D-Part](https://github.com/Tencent-Hunyuan/Hunyuan3D-Part) at commit `e96be06` (5 Dec 2025), plus [p3sam_windows.patch](p3sam_windows.patch) |
+| `checkpoints\p3sam` | `p3sam.safetensors` (450,968,044 bytes), with the licence and notice |
+| `env` | Python 3.11, torch 2.8.0+cu128, spconv-cu120 2.3.6, torch-scatter, fpsample 0.3.3, numba, **numpy 1.26.4**; mostly from the uv cache PartLLM left |
+| `runs` | outputs |
+
+8.3 GB on disk. X-Part's 9 GB was **not** downloaded.
+
+**The patch**
+- Sonata is built from Tencent's `sonata.json` and not downloaded from Meta (CC-BY-NC). Every tensor loaded from `p3sam.safetensors`, none missing.
+- Standard attention is used when flash-attn is missing.
+- The hard-coded `point_num` / `prompt_num` override is removed (issue #18).
+
+**NumPy must be below 2:**
+- With NumPy 2.4, spconv's compiled core (cumm, `core_cc.pyd`) crashed at the first sparse convolution with "int divide by zero" in `tensorview.from_numpy`. Windows logged exception 0xc0000094.
+- NumPy 1.26.4 fixes it.
+- Hunyuan3D-Part's requirements pin `numpy==2.1.2`, which is very likely the cause of upstream issue [#19](https://github.com/Tencent-Hunyuan/Hunyuan3D-Part/issues/19) ("Floating point exception", no answer there).
+
+**Runs** (100,000 points, 400 prompts, 4 per batch; ComfyUI's cache freed first). Load: 1.5 s and 445 MiB.
+
+| Run | Time | GPU peak (allocated / reserved) | Parts | Hair, eyes, eyebrows |
+|---|---|---|---|---|
+| HD (210,716 faces) | 309 s | 6,590 / 7,424 MiB | 15 | **None.** Head, bun and neck are one part. Boots, boot cuffs, gloves and pouch are clean. Torso, arms, legs and scarf are one part (40%). The cape is in 4 patchy pieces |
+| Retopo (22,549 faces) | 22 s | 6,590 / 7,956 MiB | 7 | **The bun is its own part** (0.49% of faces), apart from the head. No eyes or eyebrows. Torso and legs are one part; cape, scarf and arms another; the pouches are their own parts |
+| HD with post-processing | 302 s | 6,590 / 7,424 MiB | 15 | Same as HD: 99.94% of faces keep their part |
+
+Evidence: [HD render](evidence/p3sam_ranger_hd.png), [retopo render](evidence/p3sam_ranger_retopo.png), [numbers](evidence/p3sam_ranger_2026-11-23.json).
+
+**Verdict: P3-SAM fits this PC easily (6.6 GB), but does not deliver Test B.**
+- **Hair:** the bun came out as a part on one of the two meshes.
+- **Eyes and eyebrows:** in no run, as expected: the ranger has no eye or eyebrow geometry.
+- **X-Part:** builds parts from P3-SAM's boxes, so it would not add eyes either. Its 9 GB download is not worth it for Test B.
+
+**Where this leaves #52**
+- PartLLM and P3-SAM both show the limit: neither local segmenter can find eyes or eyebrows that are only sculpted bumps on the face.
+- **Hair:** reachable sometimes, from either model.
+- **Eyes and eyebrows as independent geometry:** need a source mesh that has them, or a generator that adds them.
+
 ## The PartLLM install
 
 **Install kept** under `D:\GodsEyeTools\partllm` (18.3 GB, plus uv's cache of 8.3 GB in `D:\GodsEyeTools\_download\uv-cache`, which `uv cache clean` can empty). Delete the folder to free the space. Nothing in God's Eye uses it yet.

@@ -90,7 +90,12 @@ Batch 10 ran on 23 Nov 2026 and is **not complete** ([GODSEYE_REGRESSION.md](GOD
 - It runs out of memory even on 95 GB GPUs as released; nobody has reported it on 24 GB.
 - Eyes are unlikely.
 
-Proposed next: P3-SAM alone (0.45 GB) on the ranger, after the user's yes. **Ask the user before any download.**
+**P3-SAM was installed** (user's yes) in `D:\GodsEyeTools\hy3dpart`. See [p3sam_windows.patch](p3sam_windows.patch); it needs NumPy below 2, or spconv crashes.
+- It runs in 6.6 GB.
+- The bun came out as a part on the retopo only.
+- No eyes or eyebrows.
+
+X-Part (9 GB) was not downloaded. Neither PartLLM nor P3-SAM is wired in. **Ask the user before any download.**
 3. **Double-layered cape:** bake from a cleaned source (merge the double layer), or limit the bake's ray distance on thin sheets.
 
 Other test assets: the adventurer `ba2dea0ffa814c4c` (rigged, animated, exported); the rock and the fan (static, textured; their textures wait for the user's approval).

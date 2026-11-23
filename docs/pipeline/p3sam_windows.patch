@@ -1,0 +1,34 @@
+diff --git a/P3-SAM/demo/auto_mask.py b/P3-SAM/demo/auto_mask.py
+index 45ff254..fc53602 100755
+--- a/P3-SAM/demo/auto_mask.py
++++ b/P3-SAM/demo/auto_mask.py
+@@ -776,8 +776,7 @@ def mesh_sam(
+     if show_info:
+         print(f"???{mesh.vertices.shape[0]} ????{mesh.faces.shape[0]}")
+ 
+-    point_num = 100000
+-    prompt_num = 400
++    # God's Eye (issue #18): the hard-coded point_num = 100000 / prompt_num = 400 here made the arguments dead.
+     with Timer("??????"):
+         face_adjacency = mesh.face_adjacency
+     with Timer("??????"):
+diff --git a/P3-SAM/model.py b/P3-SAM/model.py
+index 15d64d1..53b76c0 100644
+--- a/P3-SAM/model.py
++++ b/P3-SAM/model.py
+@@ -15,7 +15,14 @@ The model is composed of three parts:
+ '''
+ def build_P3SAM(self): #build p3sam
+     ######################## Sonata ########################
+-    self.sonata = sonata.load("sonata", repo_id="facebook/sonata", download_root='/root/sonata')
++    # God's Eye: build Sonata from its config instead of downloading Meta's weights (CC-BY-NC 4.0);
++    # p3sam.safetensors overwrites every Sonata tensor anyway. Standard attention when flash-attn is missing.
++    import json
++    _cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'XPart', 'partgen', 'config', 'sonata.json')
++    with open(_cfg_path, 'r') as _f:
++        _cfg = json.load(_f)
++    _cfg['enable_flash'] = sonata.model.flash_attn is not None
++    self.sonata = sonata.model.PointTransformerV3(**_cfg)
+     self.mlp = nn.Sequential(
+             nn.Linear(1232, 512),
+             nn.GELU(),
