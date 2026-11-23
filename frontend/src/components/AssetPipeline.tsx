@@ -202,6 +202,24 @@ function TexturePanel({ v, edit, onEdit }: { v: PVersion; edit?: PProvider; onEd
   );
 }
 
+// The version against the approved reference pictures: outline at real size and flat colours per view (a report, never a gate).
+function CompareRef({ v }: { v: PVersion }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const go = async () => {
+    setBusy(true); setErr("");
+    try { await pipeline.compare(v.id); } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+  };
+  return (
+    <div className="mt-2 text-[11.5px]">
+      <button className="btn !py-1 text-[11px]" disabled={busy} onClick={go} title="Outline at real size and flat colours from each view the reference has (a job; refresh the page for the result)">
+        {busy ? <Loader2 size={11} className="animate-spin" /> : <Layers size={11} />} Compare with the reference</button>
+      {err && <span className="ml-2 text-bad">{err}</span>}
+      {v.compare && <div className="mt-1"><div className="text-faint">Reference comparison ({new Date(v.compare.created * 1000).toLocaleString()}), reported, not a gate:</div><Checks checks={v.compare.checks} /></div>}
+    </div>
+  );
+}
+
 // A rig version: the skeleton over the rest pose, the six test poses with their verdicts, and the measured numbers per pose.
 // An animation version: frames of the clip (three-quarter view). "Inspect in 3D" plays the clip.
 function RigAnimPanel({ v }: { v: PVersion }) {
@@ -280,6 +298,7 @@ function VersionCard({ v, waiting, compare, onCompare, onAction, onPartsEdit, te
       {show3d && glb && <InspectViewer url={pipeline.file(v.id, "mesh")} className="mt-2 h-[380px]" />}
       </>}
       {v.validation ? <Checks checks={v.validation.checks} /> : <div className="mt-2 text-[11.5px] text-faint">Not measured yet.</div>}
+      {mesh && glb && ["hd_mesh", "prod_mesh", "repaired_mesh", "retopo_mesh", "parts", "texture_set"].includes(v.kind) && <CompareRef v={v} />}
       {v.validation?.report && <button className="mt-1 text-[11px] text-faint hover:text-ink" onClick={() => setMeas(!meas)}>{meas ? "Hide measurements" : "All measurements"}</button>}
       {meas && v.validation?.report && <Measurements r={v.validation.report} />}
       {waiting && v.status === "validated" && !v.approved && (
@@ -622,7 +641,7 @@ function StageRow({ s, d, busy, onRun, onRetry, onVersion, onPartsEdit, onTextur
   const [smooth, setSmooth] = useState(2);
   const [cmp, setCmp] = useState<string[]>([]);
   const [tex, setTex] = useState<number | "">("");
-  const [colors, setColors] = useState("source");
+  const [colors, setColors] = useState("auto");
   const [normal, setNormal] = useState(true);
   const [tprompt, setTprompt] = useState("");
   const [tquality, setTquality] = useState("standard");
@@ -677,7 +696,9 @@ function StageRow({ s, d, busy, onRun, onRetry, onVersion, onPartsEdit, onTextur
                     {["standard", "detailed", "extreme"].map((q) => <option key={q} value={q}>Tripo quality: {q}</option>)}</select>
                 </> : <>
                   <select className="field !w-auto !py-1 text-xs" value={colors} onChange={(e) => setColors(e.target.value)}>
-                    <option value="source">Colours: the generated model's own</option><option value="picture">Colours: the approved reference picture, projected</option></select>
+                    <option value="auto">Colours: automatic (the model's own; a shape-only model gets the reference views)</option>
+                    <option value="source">Colours: the generated model's own</option><option value="picture">Colours: the approved reference picture, projected</option>
+                    <option value="views">Colours: every approved reference view, projected from its side</option></select>
                   <label className="flex items-center gap-1 text-mute"><input type="checkbox" checked={normal} onChange={(e) => setNormal(e.target.checked)} /> normal map from the HD surface</label>
                 </>}
               </div>

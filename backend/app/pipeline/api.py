@@ -6,7 +6,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from ..projectmemory import memory
-from . import context, providers, runner, states as S, store, tripo  # noqa: F401  tripo registers the "tripo3d" job kind
+from . import compare, context, providers, runner, states as S, store, tripo  # noqa: F401  tripo / compare register job kinds
 from .stages import CATEGORIES, INPUT_MODES, STAGES, TARGETS, workflow
 
 router = APIRouter()
@@ -92,6 +92,9 @@ def pipeline_project(pid: str):
             except ValueError:
                 pass
         v["current"] = cur.get(v["group"]) == v["id"]
+        refs = [x for x in store.validations(v["id"]) if x["kind"] == "reference"]
+        if refs:                                    # the newest comparison with the reference pictures (a report, never a gate)
+            v["compare"] = {"checks": refs[-1]["checks"], "created": refs[-1]["created"]}
     insp = {}
     for r in runs:                                  # inspections are recorded on the inspected version
         if r["stage"] == "inspect" and r.get("inputs"):
@@ -249,6 +252,21 @@ async def pipeline_mesh2motion(pid: str):
     memory.update_state(pid, pipeline_m2m=link)
     memory.event(pid, "stage", f"{v['kind']} v{v['number']} sent to Mesh2Motion as character {ch['id']} (rig it there, then import)")
     return link
+
+
+@router.post("/api/pipeline/versions/{vid}/compare")
+async def pipeline_compare(vid: str):
+    """Compare a mesh version with the approved reference pictures (outline at real size and flat colours per view), as a job. The result
+    is recorded as a "reference" validation of the version: a report for the user, never a gate."""
+    try:
+        return jobs_public(await compare.start(vid))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+def jobs_public(j: dict) -> dict:
+    from .. import jobs
+    return jobs.public(j)
 
 
 @router.post("/api/pipeline/subjects")

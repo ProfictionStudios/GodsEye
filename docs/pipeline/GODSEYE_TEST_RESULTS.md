@@ -1,6 +1,14 @@
 # Test results
 
-## Batch 9 (24 Nov 2026)
+## Batch 10 (23 Nov 2026)
+
+| Test | Where | Result |
+|---|---|---|
+| Backend suite | `backend/tests` | **244 passed** (42 pipeline tests) |
+| Texture checks: a texture with no colour source fails its gate; the painted dumbbell's material colours count as its own (auto uses them) | test | Pass |
+| **Regression A–G** (the brief's acceptance tests) | live, this PC | **A, C, D, E, F, G pass; B not passed** (segmentation fail; hair and eyes not available; texture partial). Full table: [GODSEYE_REGRESSION.md](GODSEYE_REGRESSION.md); every value: [evidence/regression_2026-11-23.json](evidence/regression_2026-11-23.json) |
+
+## Batch 9 (23 Nov 2026)
 
 | Test | Where | Result |
 |---|---|---|

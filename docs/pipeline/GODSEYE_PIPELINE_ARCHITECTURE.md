@@ -428,7 +428,7 @@ Correction to §1 and earlier handoffs: **Hunyuan3D 2.1 PBR paint is not install
 - Animation: a prompt with seconds, in place, loop and seed, then GENERATE MOTION; or an Anim Studio motion; or Tripo presets.
 - Each animation version shows its frames. The 3D viewer now plays a GLB's first clip.
 
-## 3.14 What Batch 9 added (24 Nov 2026)
+## 3.14 What Batch 9 added (23 Nov 2026)
 
 **Export inputs.**
 - Stages have a new field, `uses`: groups whose current version (approved, valid, not stale) is used when there is one. The export stage needs the geometry and uses the texture set, the rig and the animation.
@@ -464,6 +464,31 @@ Correction to §1 and earlier handoffs: **Hunyuan3D 2.1 PBR paint is not install
 **UI:**
 - Format checkboxes, preset, name, "static copy (no rig)", engine package (URP, HDRP, Unreal 5) with LODs, texture size and the engine check, then EXPORT.
 - Each export version shows download buttons and a table of what each file came back with.
+
+## 3.15 What Batch 10 added (23 Nov 2026)
+
+**Regression runner** (`backend/scripts/pipeline_regression.py`):
+- Tests A–G of the brief, through the running backend's API.
+- Pictures from MiniMax H3; multi-view references drawn by H3 with the `views3d` prompts.
+- Approvals only when every gate passed, labelled "regression".
+- Results after every step in `docs/pipeline/evidence/regression_<date>.json`.
+- Verdicts: pass, fail, partial, or "not available" (never counted as a pass).
+
+**Reference comparison** (`pipeline/compare.py`, job kind `pipeline_compare`, `POST /api/pipeline/versions/{vid}/compare`):
+- For each view in the approved reference (front, and left/back/right when it is multi-view): the outline at real size against the BiRefNet cut-out (`refstudio.overlap_framed`), the flat colours against the picture (`fidelity.view_delta_e`), and width/height against the picture.
+- The model is not turned: the pipeline's front is −Y.
+- Stored as a "reference" validation: reported, never a gate. The project detail carries the newest one as `compare`.
+
+**Texture colour source** (`texture_bake`):
+- `colors = auto` (default): the model's own texture, vertex colours or material colours; else every approved reference view projected (`project_views`); else the front picture.
+- `views` and `picture` can be chosen.
+- The report says `source_colours` and `colours_from`. The gate "colour source" fails when nothing gave colour.
+
+**`project_views` registration** (fixed):
+- One scale from the height.
+- Horizontal alignment on the legs-and-torso band (5–55% of the height).
+- Picture masks get interior holes filled and are eroded at the outline (about 0.8% of the height).
+- Vertices outside every eroded mask first try the un-eroded one, then borrow the nearest shown vertex's picture position; the most-facing view is the last resort.
 
 ## 4. Batches
 

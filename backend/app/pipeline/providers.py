@@ -781,14 +781,20 @@ class LocalTextureBake(JobProvider):
             raise ValueError(f"uv v{uv['number']} was not made for {geo['kind']} v{geo['number']}")
         src = _texture_source(ctx, uv)
         tex = int(ctx.settings.get("tex") or quality_modes.get("tex") or 2048)
-        colors = ctx.settings.get("colors") or "source"
+        colors = ctx.settings.get("colors") or "auto"
+        if colors not in ("auto", "source", "picture", "views"):
+            raise ValueError("colors must be auto, source, picture or views")
         cfg = {"tex": tex, "normal": bool(ctx.settings.get("normal", True)), "colors": colors}
-        if colors == "picture":
-            ref = store.current(ctx.project["id"], "reference")
-            pic = store.file_path(ref, "picture") if ref else None
-            if not pic:
-                raise ValueError("colors = picture needs an approved reference picture")
+        ref = store.current(ctx.project["id"], "reference")
+        pic = store.file_path(ref, "picture") if ref else None
+        views = {w: store.file_path(ref, "picture" if w == "front" else f"view_{w}") for w in ("front", "left", "back", "right")} if ref else {}
+        cfg["views"] = {w: str(p) for w, p in views.items() if p and p.is_file()}
+        if pic:
             cfg["picture"] = str(pic)
+        if colors == "picture" and not pic:
+            raise ValueError("colors = picture needs an approved reference picture")
+        if colors == "views" and len(cfg["views"]) < 2:
+            raise ValueError("colors = views needs an approved multi-view reference (front and at least one other side)")
         d = C.CACHE_DIR / "pipeline" / job["id"]
         d.mkdir(parents=True, exist_ok=True)
         (d / "cfg.json").write_text(_json.dumps(cfg), encoding="utf-8")
@@ -797,7 +803,7 @@ class LocalTextureBake(JobProvider):
                                                    str(d / "cfg.json")], 2400)
         mc = r.get("map_checks") or {}
         summary = (f"Baked {', '.join(x['role'] for x in r.get('textures') or [])} at {tex}px from {src['kind']} v{src['number']} "
-                   f"({'the reference picture projected' if colors == 'picture' else 'its own colours'}) onto uv v{uv['number']} of "
+                   f"(colours from {r.get('colours_from') or 'its own colours'}) onto uv v{uv['number']} of "
                    f"{geo['kind']} v{geo['number']}; unbaked colour {mc.get('unbaked_colour_area', 0):.1%}; geometry and UVs "
                    + ("unchanged" if r.get("geometry_and_uvs_unchanged") else "CHANGED") + "."
                    + (" " + "; ".join(r.get("warnings") or []) if r.get("warnings") else ""))

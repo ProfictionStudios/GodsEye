@@ -1,6 +1,25 @@
 # Progress: 3D Asset Pipeline
 
-## Batch 9: export and engine paths (24 Nov 2026)
+## Batch 10: regression A to G (23 Nov 2026): ran, not complete
+
+**Result** ([GODSEYE_REGRESSION.md](GODSEYE_REGRESSION.md)): A, C, D, E, F and G pass every item on this PC. **B does not pass**:
+- segmentation of the character fails its gate;
+- hair, eyes and eyebrows as separate parts are not available;
+- the texture is partial (measured ΔE passes, but there are visible patches on the cape).
+
+**Done**
+- **Regression runner** (`backend/scripts/pipeline_regression.py`): drives the real API for each test, records every value and verdict in `docs/pipeline/evidence/`, and never counts "not available" as a pass.
+- **Reference comparison** for mesh and texture versions: outline per view at real size, colour ΔE and proportions against the approved pictures. Reported only.
+- **Fixed, found by the regression:**
+  - a shape-only multi-view mesh was textured grey and passed. Now colours are "auto" (the reference views projected when the model has none), with a "colour source" gate;
+  - the multi-view projection misplaced side views and painted the backdrop. Now: height scale, torso-band alignment, filled and eroded masks, nearest-shown fallback. Side ΔE went from 26–27 to 7–13;
+  - silhouette colour renders showed the active map node instead of the base colour;
+  - the runner hung on a restart (pipe inherited by the backend).
+- **Dates:** the Batch 9 docs said 24 Nov; the PC's date is 23 Nov, so they were corrected.
+
+**Next:** the Test B gaps (issues 51–53): a character-aware segmentation (skeleton-guided split, capped cuts), semantic parts (a model or the optional Tripo segmentation; ask before any download), and baking past a double-layered cape. Then run B again.
+
+## Batch 9: export and engine paths (23 Nov 2026)
 
 **Done**
 - **Export stage:**

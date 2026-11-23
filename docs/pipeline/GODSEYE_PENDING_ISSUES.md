@@ -1,9 +1,14 @@
 # Pending issues
 
-Updated 24 Nov 2026, at the end of Batch 9. Newest first.
+Updated 23 Nov 2026, at the end of Batch 10 (the regression: see [GODSEYE_REGRESSION.md](GODSEYE_REGRESSION.md)). Newest first.
 
 | # | Issue | Why it is open | Planned |
 |---|---|---|---|
+| 51 | **Test B not passed: segmentation.** Character parts cross each other (5.5% of faces on the HD mesh, 7.1% on the game mesh; limit 5%); most parts are open; the head stays in the torso; both arms are one part | Volume watershed cuts at narrow necks only; branching cuts are not capped (#23) | Cap branching cuts; a skeleton-guided split for characters (rig check landmarks); semantic parts need a model (#24) |
+| 52 | **Test B not passed: hair, eyes and eyebrows as separate parts** | No semantic segmentation or part generator here; the spec has no "separate" request | An optional Tripo semantic segmentation (v2), or a local part model; ask before downloading anything |
+| 53 | **Test B partial: texture.** After the shape-only fix, ΔE median is 6.9, but the ranger's front shows light patches on the right half of the cape | The HD source has 34,049 non-manifold edges (a double-layered cape); the bake takes the wrong layer there | Bake from a cleaned source (merge the double layer), or limit the bake's ray distance per part |
+| 54 | The reference comparison's colour ΔE compares a flat render with a lit picture: about 4 is the floor on a good match (front of the ranger 3.8), so ΔE is relative, not absolute | Lighting in the pictures | De-lighting the pictures before comparing |
+| 55 | The regression runner approves versions as the test operator (labelled "regression"); the test projects A, B and C have runner approvals, not the user's | Automation | The user reviews the test projects or deletes them |
 | 46 | Rigged characters get no engine check: their FBX and GLB are read back in Blender only. The Export Studio's Unity and Unreal packages (with checks) are for static meshes | Skeletal import needs its own package layout and engine scripts | A skeletal-mesh import check in Unity and Unreal |
 | 47 | FBX and OBJ come back with 2 of 3 maps: their materials have no slot for glTF's packed occlusion / roughness / metallic map | Format limit | The engine-named textures (Unity MetallicSmoothness and Occlusion; Unreal ORM) are written next to them |
 | 48 | Unity HDRP was not run live (URP passed) | Time | Run it with the next export |

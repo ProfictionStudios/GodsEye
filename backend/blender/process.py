@@ -948,9 +948,33 @@ def project_views(hp, spec_path):
         right = np.array([math.cos(a), math.sin(a), 0.0])
         up = np.array([0.0, 0.0, 1.0])
         u, v = co @ right, co @ up
-        sx = x0 + (u - u.min()) / max(np.ptp(u), 1e-9) * (x1 - x0)
-        ty = y0 + (v - v.min()) / max(np.ptp(v), 1e-9) * (y1 - y0)
-        inside = mask[np.clip(ty.astype(int), 0, H - 1), np.clip(sx.astype(int), 0, W - 1)]
+        # registration: one scale from the height (the views are orthographic, pixels are square), and horizontally the legs-and-torso
+        # band (5-55 % of the height) aligned, not the bounding boxes. A hand drawn reaching forward in a side view widened the picture's
+        # box and shifted the whole projection onto the backdrop (regression Test B, 23 Nov 2026: side views Delta E 26-27)
+        hh = max(y1 - y0, 1)
+        s = hh / max(np.ptp(v), 1e-9)
+        vb = (v - v.min()) / max(np.ptp(v), 1e-9)
+        band = (vb > 0.05) & (vb < 0.55)
+        cu = (u[band].min() + u[band].max()) / 2 if band.any() else (u.min() + u.max()) / 2
+        rows = mask[int(y0 + 0.05 * hh):int(y0 + 0.55 * hh) + 1]
+        cols = np.nonzero(rows.any(axis=0))[0] if rows.size else np.array([])
+        cx = (cols.min() + cols.max()) / 2 if len(cols) else (x0 + x1) / 2
+        sx = cx + (u - cu) * s
+        ty = y0 + (v - v.min()) * s
+        # holes inside the outline (bright highlights read as backdrop) are filled: a pixel with the object to its left, right, above and
+        # below is the object (regression Test B: white flecks where the mask had holes and the vertices fell back to the backdrop)
+        lft = np.maximum.accumulate(mask, axis=1); rgt = np.maximum.accumulate(mask[:, ::-1], axis=1)[:, ::-1]
+        dwn = np.maximum.accumulate(mask, axis=0); upw = np.maximum.accumulate(mask[::-1, :], axis=0)[::-1, :]
+        mask = mask | (lft & rgt & dwn & upw)
+        # a view colours a vertex only well inside the object's outline in its picture (edge pixels mix with the backdrop)
+        er = mask.copy()
+        for _ in range(max(2, int(0.008 * hh))):
+            e2 = er.copy()
+            e2[1:, :] &= er[:-1, :]; e2[:-1, :] &= er[1:, :]; e2[:, 1:] &= er[:, :-1]; e2[:, :-1] &= er[:, 1:]
+            er = e2
+        yi, xi = np.clip(ty.astype(int), 0, H - 1), np.clip(sx.astype(int), 0, W - 1)
+        inside = er[yi, xi]
+        inside_raw = mask[yi, xi]
         gi = np.clip(((u - u.min()) / max(np.ptp(u), 1e-9) * (G - 1)).astype(np.int64), 0, G - 1)
         gj = np.clip(((v - v.min()) / max(np.ptp(v), 1e-9) * (G - 1)).astype(np.int64), 0, G - 1)
         depth = -(co @ cam)
@@ -959,7 +983,8 @@ def project_views(hp, spec_path):
         visible = depth <= zbuf[gj * G + gi] + size_ * 0.015
         facing = np.clip(nrm @ cam, 0, 1)
         w = (facing ** 3) * inside * visible
-        views.append({"name": name, "img": img, "uv": np.stack([sx[corner_v] / W, ty[corner_v] / H], axis=1).astype(np.float32)})
+        views.append({"name": name, "img": img, "sx": sx / W, "ty": ty / H,
+                      "w_raw": ((facing ** 3) * inside_raw * visible).astype(np.float64)})
         weights.append(w.astype(np.float64))
         facings.append(facing)
         used.append(name)
@@ -967,7 +992,30 @@ def project_views(hp, spec_path):
         raise RuntimeError("none of the views showed a clear object to project")
     Wm = np.stack(weights)                                    # views x vertices
     tot = Wm.sum(axis=0)
+    near = tot <= 1e-6                                        # not well inside any outline: a view whose outline holds them, before the last resort
+    if near.any():
+        Wr = np.stack([vw["w_raw"] for vw in views])
+        Wm[:, near] = Wr[:, near]
+        tot = Wm.sum(axis=0)
     unseen = tot <= 1e-6
+    borrowed = 0
+    if unseen.any() and (~unseen).any():
+        # surfaces no picture shows inside its outline (a generated cape wider than the drawn one) take the colour place of the nearest
+        # vertex a picture does show, instead of sampling the backdrop (regression Test B, 23 Nov 2026: light patches on the cape)
+        from mathutils.kdtree import KDTree
+        seen_i = np.nonzero(~unseen)[0]
+        kd = KDTree(len(seen_i))
+        for k_, i_ in enumerate(seen_i):
+            kd.insert(co[i_], int(i_))
+        kd.balance()
+        for i_ in np.nonzero(unseen)[0]:
+            _, j_, _ = kd.find(co[i_])
+            Wm[:, i_] = Wm[:, j_]
+            for vw in views:
+                vw["sx"][i_], vw["ty"][i_] = vw["sx"][j_], vw["ty"][j_]
+            borrowed += 1
+        tot = Wm.sum(axis=0)
+        unseen = tot <= 1e-6
     if unseen.any():                                          # surfaces no camera sees: the most facing view (by absolute facing) colours them
         best = np.argmax(np.stack([np.abs(nrm @ np.array([math.sin(math.radians(VIEW_AZIMUTH[n] + yaw)), -math.cos(math.radians(VIEW_AZIMUTH[n] + yaw)), 0.0]))
                                    for n in used]), axis=0)
@@ -982,7 +1030,7 @@ def project_views(hp, spec_path):
         hp.data.materials.append(mat)
     for k, vw in enumerate(views):
         uvl = m.uv_layers.new(name=f"view_uv_{k}")
-        uvl.data.foreach_set("uv", vw["uv"].ravel())
+        uvl.data.foreach_set("uv", np.stack([vw["sx"][corner_v], vw["ty"][corner_v]], axis=1).astype(np.float32).ravel())
         att = m.attributes.new(f"view_w_{k}", "FLOAT", "POINT")
         att.data.foreach_set("value", (Wn[k] / np.maximum(cum[k], 1e-9)).astype(np.float32))
     for mat in [sl.material for sl in hp.material_slots if sl.material]:
@@ -1005,7 +1053,7 @@ def project_views(hp, spec_path):
             prev = mix.outputs[2]
         nt.links.new(prev, bc)
     seen = float((tot > 1e-6).mean()) if not unseen.all() else 0.0
-    return {"mode": "views", "views": used, "yaw": yaw, "covered_by_some_view": round(float((~unseen).mean()), 3),
+    return {"mode": "views", "views": used, "yaw": yaw, "covered_by_some_view": round(float((~unseen).mean()), 3), "borrowed_from_nearest": borrowed,
             "per_view_share": {n: round(float((Wn[k] > 0.5).mean()), 3) for k, n in enumerate(used)}, "seen": round(seen, 3)}
 
 
@@ -4119,7 +4167,7 @@ def run_pipeline_export(spec_path):
     if spec.get("studio_blend") and not has_arm:
         # the Export Studio's model.blend: one root object marked ge_root, the parts under it in order (process.py scene_parts)
         # the Unity package maps the model's material by the library's name, "game_material", to its own URP / HDRP material
-        # (unitypkg.model_meta externalObjects); a pipeline texture set's material is called pipeline_texture (seen 24 Nov 2026: Unity
+        # (unitypkg.model_meta externalObjects); a pipeline texture set's material is called pipeline_texture (seen 23 Nov 2026: Unity
         # imported it as a Standard material with no textures)
         used = []
         for o in meshes():
@@ -4248,6 +4296,7 @@ def run_silhouettes(glb, out_dir, res=512, yaw=0.0, scan=0):
     # fidelity check compares them with the view pictures (app/fidelity.py)
     colours = {}
     try:
+        activate_base_colour_nodes(objs)       # the base colour, not whichever map node is active
         sh.color_type = "TEXTURE"
         sc.render.film_transparent = True
         sc.render.image_settings.color_mode = "RGBA"
@@ -5191,21 +5240,9 @@ def _side_camera(objs, view, res=768, ortho=True):
     return cam
 
 
-def _render_side(objs, view, path, res=768):
-    """Textured picture of one side (flat-lit base colour, workbench), and the camera used (for projecting an edit back)."""
-    sc = bpy.context.scene
-    sc.render.engine = "BLENDER_WORKBENCH"
-    sh = sc.display.shading
-    sh.light = "FLAT"; sh.color_type = "TEXTURE"; sh.show_object_outline = False; sh.show_cavity = False
-    sh.background_type = "VIEWPORT"; sh.background_color = (0.25, 0.25, 0.25)
-    sc.render.film_transparent = False
-    try:
-        sc.view_settings.view_transform = "Standard"
-    except TypeError:
-        pass
-    sc.render.image_settings.color_mode = "RGB"
-    # Workbench "texture" colour draws each material's ACTIVE image node: make it the one feeding Base Color (after a bake the normal
-    # or ORM node is often the active one, and the picture would show that map instead of the colour; seen 23 Nov 2026)
+def activate_base_colour_nodes(objs):
+    """Workbench "texture" colour draws each material's ACTIVE image node: make it the one feeding Base Color (after a bake the normal
+    or ORM node is often the active one, and the picture would show that map instead of the colour; seen 23 Nov 2026)."""
     for o in objs:
         for slot in o.material_slots:
             mt = slot.material
@@ -5219,6 +5256,22 @@ def _render_side(objs, view, path, res=768):
                 src_node = up
             if src_node is not None and src_node.type == "TEX_IMAGE":
                 mt.node_tree.nodes.active = src_node
+
+
+def _render_side(objs, view, path, res=768):
+    """Textured picture of one side (flat-lit base colour, workbench), and the camera used (for projecting an edit back)."""
+    sc = bpy.context.scene
+    sc.render.engine = "BLENDER_WORKBENCH"
+    sh = sc.display.shading
+    sh.light = "FLAT"; sh.color_type = "TEXTURE"; sh.show_object_outline = False; sh.show_cavity = False
+    sh.background_type = "VIEWPORT"; sh.background_color = (0.25, 0.25, 0.25)
+    sc.render.film_transparent = False
+    try:
+        sc.view_settings.view_transform = "Standard"
+    except TypeError:
+        pass
+    sc.render.image_settings.color_mode = "RGB"
+    activate_base_colour_nodes(objs)
     cam = _side_camera(objs, view, res)
     sc.render.filepath = path
     bpy.ops.render.render(write_still=True)
@@ -5327,11 +5380,43 @@ def run_texture_bake(src, target, out_dir, cfg_path):
         bpy.context.view_layer.update()
         rep["aligned_source_by_bounds_m"] = [round(off.x, 4), round(off.y, 4), round(off.z, 4)]
         warnings.append(f"the source was {off.length * 1000:.0f} mm away from the target; aligned by their bounds")
-    if cfg.get("colors") == "picture" and cfg.get("picture") and os.path.isfile(cfg["picture"]):
+    # where the colour comes from. A shape-only generator (Hunyuan3D 2.0 multi-view) gives a mesh without any colour: baking "its own
+    # colours" then gives a grey texture that every map check passes (found by regression Test B, 23 Nov 2026: Delta E 35 in all views)
+    own = "none"
+    for s in hp.material_slots:
+        mt = s.material
+        if mt and mt.use_nodes and any(n.type == "TEX_IMAGE" and n.image for n in mt.node_tree.nodes):
+            own = "texture"
+    if own == "none" and getattr(hp.data, "color_attributes", None) and len(hp.data.color_attributes):
+        own = "vertex colours"
+    if own == "none":                              # plain material colours (not Blender's default grey) are colours too
+        for s in hp.material_slots:
+            mt = s.material
+            bsdf = next((n for n in mt.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None) if mt and mt.use_nodes else None
+            if bsdf and not bsdf.inputs["Base Color"].is_linked and \
+                    max(abs(a - b) for a, b in zip(bsdf.inputs["Base Color"].default_value[:3], (0.8, 0.8, 0.8))) > 0.02:
+                own = "material colours"
+    rep["source_colours"] = own
+    want = cfg.get("colors") or "auto"
+    views = {k: p for k, p in (cfg.get("views") or {}).items() if p and os.path.isfile(p)}
+    if want == "auto":
+        want = "source" if own != "none" else "views" if len(views) >= 2 else "picture" if cfg.get("picture") else "source"
+    colours_from = "the generated model's own colours" if own != "none" else "none"
+    if want == "views" and views:
+        spec = os.path.join(out_dir, "views_spec.json")
+        json.dump({"views": views}, open(spec, "w", encoding="utf-8"))
+        try:
+            rep["views_projection"] = project_views(hp, spec)
+            colours_from = f"the reference views projected ({', '.join(sorted(views))})"
+        except Exception as e:  # noqa
+            rep["views_projection"] = {"skipped": str(e)}
+    elif want == "picture" and cfg.get("picture") and os.path.isfile(cfg["picture"]):
         try:
             rep["picture_projection"] = project_reference(hp, cfg["picture"], "on")
+            colours_from = "the reference picture projected"
         except Exception as e:  # noqa
             rep["picture_projection"] = {"skipped": str(e)}
+    rep["colours_from"] = colours_from
     # bake onto a joined copy (one shared UV layout, one pass, so the bake margin never paints over another part's islands)
     copies = []
     for o in parts:

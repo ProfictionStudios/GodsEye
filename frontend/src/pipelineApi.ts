@@ -19,6 +19,7 @@ export type PVersion = {
   provider: string; model: string; settings: Record<string, any>; status: string; approved: boolean; stale: string; run_id: string | null;
   summary: string; created: number; current?: boolean; group?: string;
   validation?: { passed: boolean; checks: PCheck[]; created: number; report?: Record<string, any> } | null;
+  compare?: { checks: PCheck[]; created: number };
 };
 export type PRepairPlan = { version: { id: string; kind: string; number: number } | null; plan: { op: string; reason: string }[];
   unrepairable: string[]; note: string };
@@ -67,6 +68,7 @@ export const pipeline = {
   repairPlan: (pid: string) => j<PRepairPlan>(`/api/pipeline/projects/${pid}/repair-plan`),
   partsEdit: (vid: string, ops: Record<string, unknown>[]) => post<PRun>(`/api/pipeline/versions/${vid}/parts-edit`, { ops }),
   textureEdit: (vid: string, b: PTextureEdit) => post<PRun>(`/api/pipeline/versions/${vid}/texture-edit`, b),
+  compare: (vid: string) => post<{ id: string; status: string }>(`/api/pipeline/versions/${vid}/compare`),
   rigCheck: (pid: string) => post<PRigCheck>(`/api/pipeline/projects/${pid}/rig-check`),
   mesh2motion: (pid: string) => post<{ character: string; version: string; url: string }>(`/api/pipeline/projects/${pid}/mesh2motion`),
   characters: () => j<{ characters: { id: string; name: string }[] }>("/api/characters"),

@@ -188,6 +188,17 @@ What each format carries (`validators.CARRIES`):
 | OBJ | yes | base colour and normal | no | no |
 | STL | no | no | no | no |
 
+## Reference comparison and colour source (Batch 10)
+
+| Check | Limit | Gate |
+|---|---|---|
+| Texture: colour source (the model's own colours, or the reference projected) | Not "none" | Yes |
+| Reference comparison: outline match per view (IoU at real size) | At least 0.45 (All Sides per-view pass) | No: reported |
+| Reference comparison: outline match, mean of the views | At least 60% | No: reported |
+| Reference comparison: colour difference, median of the views (CIE76 ΔE, flat render against the picture) | At most 20 (10 = a clear difference) | No: reported |
+
+On good matches the colour ΔE is about 3–4 (the ranger's front and back), because the pictures are lit and the renders are flat. The regression's verdicts use 0.60 outline for A and 0.45 per view for B, and ΔE ≤ 20.
+
 ## How the fold limit was set (measured 22 Nov 2026)
 
 | Game mesh | Folded share |

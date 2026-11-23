@@ -774,6 +774,8 @@ def test_texture_checks_gate_on_unchanged_geometry_and_measured_maps():
     assert not empty["passed"]
     no_normal = validators.texture_checks({**good, "textures": [{"role": "base_color"}], "map_checks": {"unbaked_colour_area": 0.0}})
     assert all(c["passed"] for c in no_normal if c["gate"]) and any(c["name"] == "normal map" for c in no_normal)
+    grey = next(c for c in validators.texture_checks({**good, "colours_from": "none"}) if c["name"] == "colour source")   # shape-only, no pictures
+    assert grey["gate"] and not grey["passed"]
 
 
 COLOURED = r'''
@@ -851,6 +853,7 @@ def test_generate_textures_bakes_onto_the_approved_uvs_and_regenerating_changes_
     tr = v1["settings"]["texture"]
     assert v1["kind"] == "texture_set" and v1["inputs"] == [hd["id"], uv["id"]] and v1["settings"]["source"] == hd["id"]
     assert tr["geometry_and_uvs_unchanged"] and tr["texture_size"] == 512 and tr["map_checks"]["unbaked_colour_area"] <= 0.02
+    assert tr["source_colours"] == "material colours" and tr["colours_from"] == "the generated model's own colours"   # auto: its own
     roles = {f["role"] for f in v1["files"]}
     assert {"mesh", "map:base_color", "map:normal", "render_front", "render_right", "render_back", "render_left"} <= roles
     checks = store.validations(v1["id"])[-1]["checks"]

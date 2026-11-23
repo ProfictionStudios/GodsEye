@@ -266,8 +266,11 @@ def texture_checks(t: dict) -> list[dict]:
     roles = {x.get("role") for x in t.get("textures") or []}
     se = t.get("seams") or {}
     unb, inv = mc.get("unbaked_colour_area"), mc.get("invalid_normal_texels")
+    cf = t.get("colours_from", "the generated model's own colours")          # reports made before Batch 10 have no such key
     out = [chk("geometry and UVs unchanged by texturing", bool(t.get("geometry_and_uvs_unchanged")), "unchanged",
                bool(t.get("geometry_and_uvs_unchanged"))),
+           chk("colour source", cf, "the model's own colours or the reference", cf != "none",
+               note="a shape-only mesh (no texture, no vertex colours) baked without the reference pictures would be grey"),
            chk("base colour map", "base_color" in roles, "present", "base_color" in roles),
            # not measured is not a pass: a skipped map check fails the gate instead of hiding an empty map
            chk("colour left unbaked (bake rays missed the source)", "not measured" if unb is None else unb, "<= 0.02",

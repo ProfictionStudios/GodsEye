@@ -72,21 +72,22 @@ Batch 9 is done (architecture §3.14).
 - Test G reads every file back and compares it with the asset.
 - Static engine packages reuse the Export Studio (`exportstudio.export()`). Live, the Unreal 5.8 and Unity 6000.6 URP checks passed.
 
-Start **Batch 10**: the end-to-end regression on this PC. These are the brief's acceptance tests (PART 10):
-- **A, static object:** generate a product or furniture object. Check that it resembles the references, with no unintended holes, missing regions or loose fragments, correct proportions, a valid mesh, correct UVs, complete textures and a correct export.
-- **B, character:** generate a character from consistent references. Check:
-  - body and head complete;
-  - hair as its own component, and eyes and eyebrows as independent geometry, where requested (pending issue #24: no semantic segmentation);
-  - hands and limbs intact;
-  - correct segmentation, a valid rig, working joint deformation, consistent textures.
-- **C, existing defective mesh:** passed live in Batch 4. Run again: defects detected, original kept, the right repair chosen and measured, a failed repair falls back, and no texture is made before approval.
-- **D, resume:** start a task, finish some stages, close the app, restart, and resume. Files, stage states and approved outputs must remain. It passed in Batch 2; run it again end to end.
-- **E, texture-only regeneration:** automated in Batch 7. Run it live.
-- **F, provider switch:** generate with one provider, switch the provider for the next operation, and check that project memory, sources and approved outputs stay intact.
-- **G, export validation:** automated in Batch 9 and passed live.
+Batch 10 ran on 23 Nov 2026 and is **not complete** ([GODSEYE_REGRESSION.md](GODSEYE_REGRESSION.md)).
+- A, C, D, E, F and G pass every item.
+- B (character) does not pass:
+  - segmentation fails its gate (parts cross 5.5–7.1%, most parts open, the head stays in the torso);
+  - hair, eyes and eyebrows as separate parts are not available (no semantic segmentation);
+  - the texture is partial: after the shape-only fixes ΔE is 6.9, but the front shows light patches on a double-layered cape.
+- Run it again with `cd backend; .venv\Scripts\python.exe scripts\pipeline_regression.py A B C D E F G` (or one letter).
+- Test projects: A `903adb7dafd4402b`, B `ee18d3aa476244ce`, C `3ed3b67dc8194d2c`. Their approvals were made by the runner, labelled "regression".
 
-Do not mark a test passed until it ran on this PC. Record each with its project id and run ids.
+**Next: close Test B** (pending issues 51–53), then run B again:
+1. **Character segmentation:**
+   - split along the rig check's landmarks (head at the neck, arms at the armpits, legs at the crotch);
+   - cap the branching cuts (#23), so parts are closed and do not cross.
+2. **Semantic parts (hair, eyes, eyebrows):** no local model is installed. Options are an optional Tripo semantic segmentation provider (v2, cloud) or a local part model. **Ask the user before any download.**
+3. **Double-layered cape:** bake from a cleaned source (merge the double layer), or limit the bake's ray distance on thin sheets.
 
-Test assets: the adventurer `ba2dea0ffa814c4c` (rigged, animated, exported), the rock and the fan (static, textured; their textures wait for the user's approval).
+Other test assets: the adventurer `ba2dea0ffa814c4c` (rigged, animated, exported); the rock and the fan (static, textured; their textures wait for the user's approval).
 
 Push to GitHub after every task (`git push origin main`): the user asked for this on 22 Nov 2026.
