@@ -1,5 +1,17 @@
 # Test results
 
+## PartLLM trial on the ranger (23 Nov 2026)
+
+Run outside God's Eye, with PartLLM's own code (Windows change: `sdpa` in place of flash-attn). Details: [GODSEYE_PART_MODELS_RESEARCH.md](GODSEYE_PART_MODELS_RESEARCH.md#partllm-on-the-ranger-test-b-23-nov-2026).
+
+| Test | Result |
+|---|---|
+| Install on Windows (Python 3.11, torch 2.8 cu128, spconv, PyG wheels, no flash-attn) | Pass: every compiled package runs on the 3090 |
+| Checkpoint download | Pass: 9.84 GB, both shards the hub's sizes, 1,476 tensors |
+| Hair, eyes and eyebrows as parts on the ranger (6 runs) | **Not good enough**. Hair right once (the bun, 16 names), wrong in the other runs. Eyes and eyebrows are surface patches at best. 16-name lists loop. Head-only crops are worse |
+| Body parts with automatic names | Clean gloves, arms, boots, pants, head and pouch. Torso, scarf and cape lumped together |
+| Memory and time | 16.9–27.9 GB per run (over 24 GB: system RAM overflow), 61–398 s per run, plus 107–157 s to load |
+
 ## Batch 10 (23 Nov 2026)
 
 | Test | Where | Result |

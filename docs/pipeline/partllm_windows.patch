@@ -1,0 +1,37 @@
+diff --git a/recipe/part_seg/tools/inference/test_mask_pred.py b/recipe/part_seg/tools/inference/test_mask_pred.py
+index c323b72..c7c2e5e 100755
+--- a/recipe/part_seg/tools/inference/test_mask_pred.py
++++ b/recipe/part_seg/tools/inference/test_mask_pred.py
+@@ -18,6 +18,7 @@ Examples:
+     python test_mask_pred.py ... --max_samples 10
+ """
+ import argparse
++import importlib.util
+ import json
+ import os
+ import random
+@@ -1374,8 +1375,9 @@ def load_model(args):
+         dtype=torch.bfloat16,
+         config=hf_config,
+         trust_remote_code=True,
+-        attn_implementation="flash_attention_2",
+-        local_files_only=True,  
++        # God's Eye (Windows): flash-attn has no Windows wheel; use PyTorch SDPA when it is missing.
++        attn_implementation="flash_attention_2" if importlib.util.find_spec("flash_attn") else "sdpa",
++        local_files_only=True,
+     )
+ 
+ 
+diff --git a/transformers-4-27/src/transformers/models/qwen3_vl/modeling_qwen3_vl.py b/transformers-4-27/src/transformers/models/qwen3_vl/modeling_qwen3_vl.py
+index 145a57d..8d7a5a2 100755
+--- a/transformers-4-27/src/transformers/models/qwen3_vl/modeling_qwen3_vl.py
++++ b/transformers-4-27/src/transformers/models/qwen3_vl/modeling_qwen3_vl.py
+@@ -937,6 +937,8 @@ class Qwen3VLModel(Qwen3VLPreTrainedModel):
+                 enc_mode=True,
+                 traceable=True,
+                 enc_channels=tuple(self.utonia_enc_channels),
++                # God's Eye (Windows): PTv3's standard attention when flash-attn is missing.
++                enable_flash=utonia.model.flash_attn is not None,
+             )
+         self.utonia_model = self.utonia_model.to(
+             device=self.utonia_proj.weight.device,

@@ -40,6 +40,7 @@ Read from the [repository](https://github.com/czvvd/PartLLM) (install scripts, r
 - weights in bf16: about 10 GB;
 - cache: 147 KB per token, and a run is about 4,096 point tokens plus up to 10,240 generated, so about 2 GB.
 - About 12–14 GB in all, under the 3090's 24 GB.
+- **Measured later: 16.9–27.9 GB per run**, over the card (see the ranger results below). The estimate was wrong.
 
 **Input and output:** a mesh (GLB, OBJ, FBX, PLY, STL), sampled to 81,920 points. The output is one label per face, in the input mesh's face order, with an optional PLY per part. That fits the pipeline: the approved mesh can be split by face, and its vertices are never moved.
 
@@ -63,11 +64,73 @@ Read from the [repository](https://github.com/czvvd/PartLLM) (install scripts, r
    - load with `sdpa` attention instead of `flash_attention_2`;
    - build the Utonia encoder with `enable_flash=False` (Point Transformer V3's standard attention).
 
-   Everything else installs from wheels. The authors did not test this configuration, so the first run must be checked against their example output and on God's Eye meshes before it is trusted.
+   Everything else installs from wheels. The authors did not test this configuration. The repository ships no example meshes to compare against, so it was checked on God's Eye meshes (below).
 2. **WSL2:** runs their code unchanged, flash-attn included. Installing WSL is a Windows feature change for the user to make, and it adds a Linux download.
 3. **Compile flash-attn on Windows:** CUDA 12.5 and Visual Studio 2022/2026 are installed. PyTorch cu128 needs the 12.8 toolkit, so this means another toolkit install and a build that often fails. Not recommended.
 
 **Licence:** the code is Apache 2.0. The weights have no model card, so their terms are unknown. They are fine for testing; ask the authors before shipping assets made with them commercially.
+
+## PartLLM install (23 Nov 2026, user approved)
+
+Installed under `D:\GodsEyeTools\partllm`:
+
+| Folder | What | Size |
+|---|---|---|
+| `src` | [czvvd/PartLLM](https://github.com/czvvd/PartLLM) at commit `e17509b` (14 Nov 2026), plus [partllm_windows.patch](partllm_windows.patch) | small |
+| `checkpoints\partllm` | `Czvvd/PartLLM` from Hugging Face, two shards (4,950,880,482 + 4,871,112,400 bytes; sizes match the hub), 1,476 tensors (479 point encoder, 186 mask decoder) | 9.84 GB |
+| `env` | Python 3.11.18 (uv-managed), torch 2.8.0+cu128, transformers 4.57.3 with PartLLM's Qwen3-VL copied in, torch-scatter 2.1.2 / torch-cluster 1.6.3 (pt28cu128), spconv-cu120 2.3.6, pymeshlab 2025.7 | several GB |
+| `runs` | test inputs and outputs | |
+
+**Steps** (uv's cache was set to `D:\GodsEyeTools\_download\uv-cache` to keep C: free):
+
+1. `uv python install 3.11`, then `uv venv D:\GodsEyeTools\partllm\env --python 3.11`.
+2. `uv pip install torch==2.8.0 torchvision==0.23.0 --index-url https://download.pytorch.org/whl/cu128`.
+3. `uv pip install -r requirements.txt`. PyTorch stays on cu128.
+4. `uv pip install --only-binary :all: --find-links https://data.pyg.org/whl/torch-2.8.0+cu128.html torch-scatter torch-cluster spconv-cu120 pymeshlab`.
+5. `uv pip install --no-deps -e .`.
+6. `git apply partllm_windows.patch`, then `python scripts\patch_transformers.py`. The patch is two changes, each used only when flash-attn is missing:
+   - the language model loads with `sdpa`;
+   - the Utonia encoder uses `enable_flash=False`.
+7. `hf download Czvvd/PartLLM --local-dir D:\GodsEyeTools\partllm\checkpoints\partllm`.
+
+**Running:** call `recipe\part_seg\tools\inference\infer_grounding.py` directly, not `infer.sh` (bash). Pass `--config` as an empty YAML file, because Windows has no `/dev/null`. A runner started with `python -I` must set stdout to UTF-8 itself: the graph-cut step prints "λ", which cp1252 cannot encode.
+
+## PartLLM on the ranger (Test B), 23 Nov 2026
+
+**Meshes:** the ranger's original AI mesh (HD v1, 210,716 faces) and its approved retopo (v1, 22,549 faces). PartLLM samples 81,920 points from each.
+
+**Runs:**
+- one model load per batch;
+- ComfyUI's cache freed first, while it was idle, the same as God's Eye does before GPU jobs;
+- the first 8-name run was made while ComfyUI held 10–17 GB.
+
+Evidence:
+- renders: [16 names](evidence/partllm_ranger_16_names.png), [automatic names](evidence/partllm_ranger_auto_parts.png), [head only](evidence/partllm_ranger_head_only.png), [8 names](evidence/partllm_ranger_8_names.png);
+- every number: [evidence/partllm_ranger_2026-11-23.json](evidence/partllm_ranger_2026-11-23.json).
+
+| Run | Inference | PartLLM's GPU peak (allocated / reserved) | What came out |
+|---|---|---|---|
+| HD, 8 names (hair, eyes, eyebrows, face, scarf, cape, belt, boots) | 365 s with ComfyUI loaded | not logged | **Hair on the ears**; bun and scalp = face; eyes = a speck under one eye; eyebrows = dots in the right place. Unnamed parts forced into named ones: arms = cape, shirt = belt, trousers = boots |
+| HD, 16 names (+ ears, nose, mouth, neck, shirt, arms, hands, pants) | 398 s | 27,433 / 36,494 MiB | Best head: **bun = hair**, both ears, both eye sockets as patches, eyebrows, nose, neck, scarf and cape right. Then a **repetition loop**: "Arm" 49 times with one box, up to the 64-class limit, so pants, hands and boots never came; legs unlabelled. Also "hair" on a hip pouch, "belt" on the back of the hood |
+| HD head only (top 12%, 9,169 faces), 8 head names | 93 s | 17,870 / 25,362 MiB | **Worse**: bun = neck, ears = hair, "ears" around the nose. Eyebrows and nose roughly right. Without the body the model loses its bearings |
+| HD, automatic names ("all the detailed parts") | 81 s | 16,874 / 27,800 MiB | Clean body parts: gloves, arms, boots (each side), pants, head, the hip pouch. Torso, scarf and cape lumped as "backpack". Head is one part (no hair or eyes) |
+| Retopo, 16 names | 387 s | 27,858 / 37,604 MiB | Loops after 6 parts ("Ears" ×59); eyes one patch |
+| Retopo head only (1,039 faces) | 61 s | 16,916 / 25,188 MiB | Hair = the whole head; the rest scattered |
+
+**Load and speed:**
+- Loading takes 107–157 s and 9.1 GB.
+- Every run needs 16.9–27.9 GB, more than the 3090's 24 GB. The card sat full (≥ 23.5 GB) for 949 of 1,247 seconds, so the Windows driver overflowed into system RAM. That is why a run takes 1–7 minutes.
+- Without flash-attn, the point encoder and the language model use standard attention, which needs more memory. The patch changes that; the authors' Linux setup may need less.
+
+**Verdict: not good enough for Test B, and not wired in as a provider.**
+- **Hair:** came out right once (the bun, with 16 names) and wrong in the other runs.
+- **Eyes and eyebrows:** only surface patches. The ranger has no eye or eyebrow geometry to separate, as expected for a segmenter.
+- **Long name lists:** they loop on both meshes.
+- **Head-only passes:** make it worse.
+- **Never tested:** the authors' flash-attn configuration. That needs Linux or WSL, so whether the Windows change costs quality is unknown.
+- **Worth keeping:** the automatic mode's body split. Gloves, boots, pants and pouch are clothing parts that the skeleton-based `segment_body` cannot name.
+
+**Install kept** under `D:\GodsEyeTools\partllm` (18.3 GB, plus uv's cache of 8.3 GB in `D:\GodsEyeTools\_download\uv-cache`, which `uv cache clean` can empty). Delete the folder to free the space. Nothing in God's Eye uses it yet.
 
 **Next step, only after the user's yes:** read the exact sizes, VRAM needs and Windows support of the chosen model, then download it once into the model store (no duplicates) and wire it as an optional segmentation provider, measured like every other stage.
 
