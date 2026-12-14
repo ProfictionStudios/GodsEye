@@ -66,6 +66,40 @@ How it works:
   `E:\GodsEye\cluster\state.json`). A model started across the pool (`llama-server --rpc host:50052,...`) is what actually uses
   the workers' VRAM.
 
+## Run one model across all the GPUs
+
+In the GPU pool panel, under **Run a model across these GPUs**:
+
+1. **Install llama.cpp on this PC (once).** It must be build b13269, the same as on the workers.
+   - Downloads come from the official llama.cpp releases: Vulkan is 29 MB; CUDA 13.5 is 644 MB and faster on the 3090.
+   - Builds go to `E:\GodsEye\cluster\llama\b13269-<build>`. CUDA is used when it's installed.
+2. **Pick a model and a context.** Every Demon AI (Ollama) model is offered. The context defaults to the model's best, the
+   Thinking slider's King value. With the workers' VRAM added, longer contexts and bigger models fit.
+3. **Press Start.** God's Eye then:
+   - refuses to start while an image, video or 3D job is using the GPU, and otherwise unloads the Demon AI models and Davency's
+     cache from the 3090;
+   - starts `llama-server` with the model's own Ollama file. The file is read only, never moved or renamed.
+   - runs it with `--rpc` pointing at every connected worker on the same build, listening only on `127.0.0.1:8091`.
+
+   The first load sends each worker its part of the model over the network, which is slow over Wi-Fi. Workers keep what they
+   receive in `C:\GodsEyeWorker\cache` (`-c`), so the next load of the same model is quicker.
+4. **When it's ready**, the panel lists how much each device holds: this PC's GPU and every worker (`RPC...[address]`), plus
+   the number of layers on GPUs. These figures come from llama.cpp's own load log, so they prove the workers are really used.
+
+Using it:
+- **Chat:** options › **Who answers** › **GPU pool · model**.
+- **Agents:** they see it as the provider `pool`.
+- **llama.cpp's own chat page:** linked from the panel (http://127.0.0.1:8091).
+
+Press **Stop** when you're done: until then it holds the 3090's VRAM, and other models and generation jobs may not fit.
+
+Tested on 15 Dec 2026, on the 3090 alone (no worker was running):
+- llama3.2 loaded with all 29 of 29 layers on the GPU;
+- it answered through the chat's GPU pool entry;
+- Stop closed it.
+
+A real worker is the next test.
+
 ## Security
 
 llama.cpp's RPC server has **no password and no encryption**. Anyone who can reach port 50052 can use the GPU and send it data.

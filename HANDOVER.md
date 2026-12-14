@@ -1,10 +1,9 @@
 # God's Eye: handover
 
-Written automatically 2026-12-15 02:29 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
+Written automatically 2026-12-15 02:42 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
 
 ## 1. Latest requests and result
 
-- **User** (2026-12-14 20:28 UTC): so i can connect with other pc insanty  *(sent mid-turn)*
 - **User** (2026-12-14 20:20 UTC): This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.
 
 <system-reminder>
@@ -24,44 +23,31 @@ This guide covers essential PDF processing operations using Python libraries and
 from pypdf import PdfReader, PdfWriter
 
 # Read a PD …
+- **User** (2026-12-14 21:11 UTC): [Image: original 900x2600, displayed at 892x2576. Multiply coordinates by 1.01 to map to original image.]
 
-**Claude's latest message** (2026-12-14 20:59 UTC):
+**Claude's latest message** (2026-12-14 21:12 UTC):
 
-> The last context test is still filling `glm-4.7-flash` to 128K; it's slow at reading very long text. When it finishes, the speed and power tests and God's Eye's benchmark start automatically, then I'll write the PDF. Expected total is still about an hour.
+> The benchmark is on model 1 of 7, `qwen3.5:4b`, and has about 35–45 minutes left. The rest of the report is drafted: the context tables, fill tests, speed and power, and the stories and replies I judged. When the benchmark finishes, I'll add the ranking, the true/false check against your guide, and the recommendations, then send you the PDF.
 
 ## 2. State right now
 
-- **Backend** http://127.0.0.1:8700 is up. Jobs: 0 running, 0 queued.
+- **Backend** http://127.0.0.1:8700 is up. Jobs: 1 running, 0 queued: llmbench 0dad54f5f1b14954 (None).
 - **Git** branch `main`. Uncommitted: 
 ```
-A  .gitattributes
  M HANDOVER.md
-A  backend/app/cluster.py
-M  backend/app/codeagent.py
-M  backend/app/config.py
-M  backend/app/core/hardware.py
-M  backend/app/core/providers.py
-M  backend/app/core/registry.py
+M  backend/app/aimanager/providers.py
+A  backend/app/clusterpool.py
 M  backend/app/main.py
-M  backend/app/qwen.py
-M  backend/app/routing.py
-A  backend/tests/test_cluster.py
-A  backend/tests/test_context_ladder.py
-A  cluster/GodsEye-Connect.bat
-A  cluster/GodsEye-Worker.bat
-A  cluster/README.md
+A  backend/tests/test_clusterpool.py
+M  cluster/README.md
 M  frontend/src/api.ts
 M  frontend/src/components/Chat.tsx
-A  frontend/src/components/ClusterPanel.tsx
-M  frontend/src/components/CodePage.tsx
-M  frontend/src/components/ModelManager.tsx
-M  frontend/src/components/RightPanel.tsx
-M  frontend/src/components/settings/ContextLength.tsx
-M  frontend/src/models.ts
+M  frontend/src/components/ClusterPanel.tsx
  m vendor/mesh2motion-app
 ```
 - **Last commits**
 ```
+9f9b078 Real model names, King = each model's best context, GPU pool across PCs
 6c0b102 Redesign Batch 3: Geometry workspace (optimise stage, presets, automatic preset, viewer looks, TRELLIS geometry-only) + auto-updated HANDOVER.md
 bf30106 Redesign Batch 2: New Model workspace, per-workspace AI agent, simplified 3D main screen
 c45ed0e Redesign Batch 1: audit of the 3D workflow and the Unity texture artefacts
@@ -69,7 +55,6 @@ d72884b P3-SAM: Windows install (Sonata from config, numpy<2) and ranger trial -
 8c4d689 Pipeline docs: Hunyuan3D-Part research (licence, 9.5 GB, OOM on 95 GB GPUs, Windows, Test B fit)
 dc00d0e PartLLM: Windows install (sdpa patch) and ranger trial - not good enough for hair/eyes
 d8ee08b Pipeline docs: PartLLM size and Windows check (9.84 GB, flash-attn blocker, sdpa route)
-ce47b9c Pipeline docs: link the part-model research from the handoff and issue #52
 ```
 - **Newest pipeline projects** (name, where it stands, id):
   - chest geometry-only (Batch 3 test): Optimise mesh: Waiting for approval (`f7c0ce2b82964656`)

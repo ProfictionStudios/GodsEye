@@ -54,7 +54,11 @@ def save(patch: dict) -> dict:
 
 
 def config_of(pid: str) -> dict:
-    return {**DEFAULT_CFG, **(settings()["providers"].get(pid) or {})}
+    cfg = {**DEFAULT_CFG, **(settings()["providers"].get(pid) or {})}
+    if pid == "pool" and not cfg.get("model"):   # llama-server serves exactly one model: the one running on the GPU pool
+        from .. import clusterpool
+        cfg["model"] = clusterpool.ready_model() or ""
+    return cfg
 
 
 def _is_local_url(url: str) -> bool:
@@ -72,6 +76,11 @@ def catalog() -> dict:
     for c in settings()["custom"]:
         out[c["id"]] = {"name": c["name"], "vendor": "custom (OpenAI-compatible)", "type": "openai", "cloud": not _is_local_url(c.get("endpoint", "")),
                         "endpoint": c.get("endpoint", ""), "needs_key": bool(c.get("needs_key")), "custom": True}
+    from .. import clusterpool
+    pm = clusterpool.ready_model()
+    if pm:   # only while a model runs across the GPU pool (llama-server on 127.0.0.1, workers on your private network)
+        out["pool"] = {"name": f"GPU pool · {pm}", "vendor": "llama.cpp across your PCs", "type": "openai", "cloud": False,
+                       "endpoint": f"http://127.0.0.1:{clusterpool.POOL_PORT}/v1", "needs_key": False, "pool": True}
     return out
 
 

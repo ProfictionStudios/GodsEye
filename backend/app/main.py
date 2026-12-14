@@ -65,7 +65,8 @@ from .anim import api as _anim_api   # noqa: E402  Mesh2Motion Studio + RGB Moca
 app.include_router(_anim_api.router)
 from .pipeline import api as _pipe_api, runner as _pipe_runner   # noqa: E402  3D Asset Pipeline: stages, versions, approvals (/api/pipeline/*)
 app.include_router(_pipe_api.router)
-from . import cluster as _cluster   # noqa: E402  GPU pool: worker PCs on your Wi-Fi (llama.cpp RPC), their GPUs and VRAM (/api/cluster/*)
+from . import cluster as _cluster, clusterpool as _clusterpool   # noqa: E402,F401  GPU pool: worker PCs on your Wi-Fi (llama.cpp RPC), their GPUs
+# and VRAM, and one model run across all of them (/api/cluster/*). clusterpool adds its routes to cluster.router, so it is imported first.
 app.include_router(_cluster.router)
 app.add_middleware(CORSMiddleware, allow_origins=sorted(C.ALLOWED_ORIGINS), allow_methods=["*"], allow_headers=["*"])
 
@@ -217,7 +218,11 @@ class SettingsPatch(BaseModel):
 
 @app.get("/api/agents")
 async def agents_list():
-    return {"agents": await asyncio.to_thread(agents.detect), "unsupported": agents.NOT_SUPPORTED}
+    out = await asyncio.to_thread(agents.detect)
+    pm = await asyncio.to_thread(_clusterpool.ready_model)
+    if pm:   # a model running across the GPU pool answers like any OpenAI-compatible provider (local: 127.0.0.1 only)
+        out.append({"id": "pool", "name": f"GPU pool · {pm}", "provider": "llama.cpp across your PCs", "installed": True, "enabled": True})
+    return {"agents": out, "unsupported": agents.NOT_SUPPORTED}
 
 
 class AgentEnable(BaseModel):

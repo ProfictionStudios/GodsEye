@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
-import { Download, Loader2, Network, Plus, X } from "lucide-react";
-import { cluster, type ClusterStatus } from "../api";
+import { Download, ExternalLink, Loader2, Network, Play, Plus, Square, X } from "lucide-react";
+import { cluster, type ClusterStatus, type LlamaInfo, type PoolStatus } from "../api";
+import { useApp } from "../store";
+import { kTok } from "../models";
+import { useCtxTable } from "./Chat";
 
 /** GPU pool: this PC's GPUs plus every worker PC on your private network (cluster/GodsEye-Worker.bat), each GPU's VRAM and the total.
  * Connect asks the network who is there (and any address you added) and checks each worker's RPC port. Nothing here is estimated:
@@ -69,6 +72,95 @@ export default function ClusterPanel() {
         <a className="btn !p-1.5" href="/api/cluster/worker.bat" download title="Download GodsEye-Worker.bat: copy it to each other PC and double-click it there"><Download size={12} /></a>
         {(st?.workers.length ?? 0) > 0 && <button className="ml-auto text-[11px] text-faint hover:text-ink" onClick={() => forget()}>Forget all</button>}
       </div>
+      <PoolModel workers={(st?.workers ?? []).filter((w) => w.online && w.tag_ok).length} />
+    </div>
+  );
+}
+
+/** One model across every connected GPU: llama-server on this PC with --rpc to each worker. What each device holds comes from
+ * llama-server's own load log. While it runs it uses the 3090's VRAM: Demon AI models are unloaded when it starts. */
+function PoolModel({ workers }: { workers: number }) {
+  const { models } = useApp();
+  const ctxTable = useCtxTable();
+  const [info, setInfo] = useState<LlamaInfo | null>(null);
+  const [pool, setPool] = useState<PoolStatus | null>(null);
+  const [model, setModel] = useState("");
+  const [ctx, setCtx] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const installing = info?.install.status === "downloading" || info?.install.status === "extracting";
+  const loading = pool?.status === "loading" && pool.running;
+
+  useEffect(() => {
+    let alive = true;
+    const tick = () => {
+      if (document.hidden) return;
+      cluster.llama().then((x) => alive && setInfo(x)).catch(() => {});
+      cluster.pool().then((x) => {
+        if (!alive) return;
+        setPool((old) => {
+          if ((old?.status === "ready") !== (x.status === "ready" && x.running)) window.dispatchEvent(new Event("ge-pool-changed"));
+          return x;
+        });
+      }).catch(() => {});
+    };
+    tick();
+    const t = window.setInterval(tick, installing || loading ? 2000 : 15000);
+    return () => { alive = false; window.clearInterval(t); };
+  }, [installing, loading]);
+  useEffect(() => { if (!model && models.length) setModel(models.find((m) => m.startsWith("qwen3-coder")) || models[0]); }, [models, model]);
+
+  const act = async (f: () => Promise<any>) => { setBusy(true); setErr(null); try { await f(); } catch (e: any) { setErr(e.message); } finally { setBusy(false); } };
+  const best = ctxTable[model]?.best;
+  const choices = [best, 16384, 32768, 65536, 131072].filter((c, i, a): c is number => !!c && a.indexOf(c) === i).sort((x, y) => x - y);
+  const mb = (n: number) => `${(n / 1024).toFixed(1)} GB`;
+
+  if (!info) return null;
+  return (
+    <div className="mt-2 space-y-1.5 border-t border-line pt-2.5">
+      <div className="text-[11.5px] font-medium text-mute">Run a model across these GPUs</div>
+      {info.installed.length === 0 ? (
+        <>
+          <div className="text-[11px] text-faint">Needs llama.cpp {info.tag} on this PC too (the same build as the workers).</div>
+          {installing ? <div className="flex items-center gap-1.5 text-[11px] text-mute"><Loader2 size={11} className="animate-spin" />
+              {info.install.status === "extracting" ? "Unpacking…" : `Downloading ${info.install.file}: ${info.install.done_mb} of about ${info.install.total_mb} MB`}</div>
+            : <div className="flex flex-wrap gap-1.5">{info.options.map((o) => (
+                <button key={o.flavour} className="btn !py-1 text-[11px]" disabled={busy} onClick={() => act(async () => setInfo(await cluster.install(o.flavour)))}
+                  title={`Downloads ${o.mb} MB from github.com/ggml-org/llama.cpp (release ${info.tag})`}><Download size={11} /> {o.label} · {o.mb} MB</button>))}</div>}
+          {info.install.status === "failed" && <div className="text-[11px] text-warn">{info.install.error}</div>}
+        </>
+      ) : pool?.status && (pool.running || pool.status === "failed") ? (
+        <>
+          <div className="flex items-center justify-between gap-2">
+            <span className="min-w-0 truncate"><span className="text-ink">{pool.model}</span> <span className="text-faint">· {kTok(pool.ctx || 0)} · {pool.flavour}</span></span>
+            <button className="btn !py-0.5 text-[11px]" disabled={busy} onClick={() => act(async () => { setPool(await cluster.poolStop()); window.dispatchEvent(new Event("ge-pool-changed")); })}>
+              <Square size={10} /> {pool.running ? "Stop" : "Clear"}</button>
+          </div>
+          {pool.status === "loading" && <div className="flex items-start gap-1.5 text-[11px] text-mute"><Loader2 size={11} className="mt-0.5 shrink-0 animate-spin" />
+            <span className="min-w-0 break-words">Loading{pool.workers?.length ? ` (sending each worker its share over the network: slow the first time)` : ""}… <span className="text-faint">{pool.last_line}</span></span></div>}
+          {pool.status === "failed" && <div className="text-[11px] text-warn">{pool.error}</div>}
+          {(pool.devices ?? []).filter((d) => d.total_mb >= 64).map((d) => (   // small host buffers (tens of MB) are left out
+            <div key={d.device} className="flex items-center justify-between gap-2 text-[11px]" title={`model ${mb(d.model_mb)} · memory (KV) ${mb(d.kv_mb)} · compute ${mb(d.compute_mb)}`}>
+              <span className="min-w-0 truncate text-mute">{d.where === "worker" ? (d.pc || d.ip) : d.where === "cpu" ? "this PC's RAM (CPU)" : "this PC"} <span className="text-faint">· {d.device}</span></span>
+              <span className="shrink-0 tabular-nums text-ink">{mb(d.total_mb)}</span></div>))}
+          {pool.layers && <div className="text-[11px] text-faint">{pool.layers.on_gpu} of {pool.layers.total} layers on GPUs{(pool.skipped ?? []).length ? ` · not used: ${pool.skipped!.join(", ")}` : ""}</div>}
+          {pool.status === "ready" && <div className="text-[11px] text-mute">Ready. In a chat: options › Who answers › <span className="text-ink">GPU pool</span>; agents see it as the provider "pool".
+            {pool.chat_url && <> <a className="inline-flex items-center gap-0.5 text-gold hover:underline" href={pool.chat_url} target="_blank" rel="noreferrer">llama.cpp chat <ExternalLink size={10} /></a></>}</div>}
+        </>
+      ) : (
+        <>
+          <div className="flex gap-1.5">
+            <select className="field !py-1 text-[11.5px]" value={model} onChange={(e) => { setModel(e.target.value); setCtx(0); }}>{models.map((m) => <option key={m} value={m}>{m}</option>)}</select>
+            <select className="field !w-auto !py-1 text-[11.5px]" value={ctx || best || 32768} onChange={(e) => setCtx(+e.target.value)} title="Context length (best = the Thinking slider's King for this model)">
+              {choices.map((c) => <option key={c} value={c}>{kTok(c)}{c === best ? " (best)" : ""}</option>)}</select>
+          </div>
+          <button className="btn !py-1 text-xs" disabled={busy || !model} onClick={() => act(async () => setPool(await cluster.poolStart(model, ctx || best)))}
+            title="Unloads the Demon AI models from this PC's GPU, then loads this model across this PC and every connected worker">
+            {busy ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />} Start on {workers ? `this PC + ${workers} worker${workers > 1 ? "s" : ""}` : "this PC only"}</button>
+          {workers === 0 && <div className="text-[11px] text-faint">No worker connected: it would run on this PC's GPU alone.</div>}
+        </>
+      )}
+      {err && <div className="text-[11px] text-warn">{err}</div>}
     </div>
   );
 }

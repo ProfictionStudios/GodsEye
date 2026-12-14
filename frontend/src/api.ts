@@ -327,4 +327,19 @@ export const cluster = {
   status: () => j<ClusterStatus>("/api/cluster/status"),
   connect: (addresses: string[] = []) => post<ClusterStatus>("/api/cluster/connect", { addresses }),
   forget: (ip?: string) => post<ClusterStatus>("/api/cluster/forget", { addresses: ip ? [ip] : [] }),
+  llama: () => j<LlamaInfo>("/api/cluster/llama"),
+  install: (flavour: string) => post<LlamaInfo>("/api/cluster/llama/install", { flavour }),
+  pool: () => j<PoolStatus>("/api/cluster/pool"),
+  poolStart: (model: string, ctx?: number) => post<PoolStatus>("/api/cluster/pool/start", { model, ctx }),
+  poolStop: () => post<PoolStatus>("/api/cluster/pool/stop"),
 };
+export interface LlamaInfo {
+  tag: string; installed: string[]; suggested: string[]; options: { flavour: string; label: string; mb: number; installed: boolean }[];
+  install: { status: string; flavour: string | null; done_mb: number; total_mb: number; file: string; error: string | null };
+}
+export interface PoolDevice { device: string; where: "this PC" | "worker" | "cpu"; ip: string | null; pc?: string; model_mb: number; kv_mb: number; compute_mb: number; total_mb: number }
+export interface PoolStatus {
+  running: boolean; port: number; model?: string; ctx?: number; status?: "loading" | "ready" | "failed"; error?: string | null; flavour?: string;
+  workers?: string[]; skipped?: string[]; rpc?: string[]; started?: number; ready_at?: number; devices?: PoolDevice[];
+  layers?: { on_gpu: number; total: number } | null; errors?: string[]; last_line?: string; chat_url?: string | null;
+}

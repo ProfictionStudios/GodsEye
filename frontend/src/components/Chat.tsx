@@ -417,7 +417,12 @@ export default function ChatView() {
   const [agentList, setAgentList] = useState<AgentInfo[]>([]);
   const [target, setTarget] = useState("local");
   const [agentCtx, setAgentCtx] = useState(false);
-  useEffect(() => { api.agents().then((r) => setAgentList(r.agents.filter((a) => a.installed))).catch(() => {}); }, []);
+  useEffect(() => {
+    const load = () => api.agents().then((r) => setAgentList(r.agents.filter((a) => a.installed))).catch(() => {});
+    load();
+    window.addEventListener("ge-pool-changed", load);   // a model across the GPU pool appears as "GPU pool" while it runs
+    return () => window.removeEventListener("ge-pool-changed", load);
+  }, []);
   const pickTarget = async (v: string) => {
     if (v !== "local" && v !== "all") {
       const a = agentList.find((x) => x.id === v);
