@@ -4,6 +4,7 @@ import { api, type LiveSystem } from "../api";
 import { core, type TaskRow } from "../coreApi";
 import { useApp } from "../store";
 import { modelLabel } from "../models";
+import ClusterPanel from "./ClusterPanel";
 
 /** Right-hand context panel: what is loaded and how busy the machine is, measured live (nothing here is estimated except chat context). */
 
@@ -172,6 +173,10 @@ export default function RightPanel() {
                 {(live?.jobs.running ?? 0) === 0 && <div className="text-faint">No God's Eye task is running: this is other programs or models kept loaded.</div>}
               </div>)}
           </div>
+        </Section>
+
+        <Section title="GPU pool">
+          <ClusterPanel />
         </Section>
 
         {ctx && ctx.max > 0 && (

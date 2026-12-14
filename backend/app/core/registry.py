@@ -69,7 +69,7 @@ async def refresh(max_age: float = 15.0) -> dict:
             m["note"] = o.get("note") or ""
             m["bench"] = bench.get(m["key"])
             if m["provider"] == "ollama" and m.get("kv_per_token"):
-                base = {"size_gb": m["size_gb"], "kv_per_token": m["kv_per_token"], "max_ctx": m.get("max_ctx")}
+                base = {"size_gb": m["size_gb"], "kv_per_token": m["kv_per_token"], "max_ctx": m.get("max_ctx"), "kv_fixed_gb": m.get("kv_fixed_gb") or 0}
                 m["vram_need_gb"] = {str(c): round(routing.need_gb(base, c), 1) for c in CTX_STEPS if c <= int(m.get("max_ctx") or c)}
                 m["gpu_ctx_max"] = routing.fit_ctx(base, budget)
             else:

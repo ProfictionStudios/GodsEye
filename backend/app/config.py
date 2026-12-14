@@ -62,7 +62,8 @@ COMFY_CLI = Path(r"C:\Users\akash\AppData\Roaming\Python\Python313\Scripts\comfy
 OPENCODE_CFG = Path(r"C:\Users\akash\.config\opencode\opencode.json")
 BLENDER_ROOT = Path(r"C:\Program Files\Blender Foundation")
 
-PREFERRED_MODELS = ["qwen3.8:27b", "qwen3.6:27b", "qwen3.5:27b", "qwen3.6:35b", "qwen3.5:9b"]
+PREFERRED_MODELS = ["qwen3.8:27b", "gemma4:26b-a4b-it-mtp-q4_K_M", "qwen3-coder:30b", "gpt-oss:20b", "glm-4.7-flash:latest", "qwen3.5:4b",
+                    "qwen3.6:27b", "qwen3.5:27b", "qwen3.6:35b", "qwen3.5:9b"]
 
 DEFAULT_SYSTEM = (
     "You are Demon, the AI assistant inside God's Eye, a private local studio running entirely on the user's own PC. "

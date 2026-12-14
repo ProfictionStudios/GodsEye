@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, Cpu, Eye, Loader2, Power, PowerOff, RefreshCw, Trash2, Wrench, Brain } from "lucide-react";
 import { api, type CatalogModel, type RoutingTable } from "../api";
 import { useApp } from "../store";
-import { ALIASES, modelLabel } from "../models";
+import { modelLabel } from "../models";
 
 /** Settings > Models: which Demon model does each job, what is installed, how much of the GPU it needs, and Ollama's own settings. */
 
@@ -98,16 +98,15 @@ export function ModelManager() {
         <div className="space-y-2.5">
           {t.models.map((m) => {
             const fitsAll = m.fit_ctx > 0;
-            const ctxNow = m.ctx_setting || Number(settings.num_ctx) || 16384;
+            const ctxNow = m.ctx_setting || m.best_ctx || 16384;
             return (
               <div key={m.name} className="rounded-lg bg-surface p-3">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2"><span className="text-[13.5px] font-medium">{modelLabel(m.name)}</span><span className="font-mono text-[11px] text-faint">{m.name}</span>
+                    <div className="flex flex-wrap items-center gap-2"><span className="font-mono text-[13.5px] font-medium">{m.name}</span>
                       {(settings.preferred_model || "") === m.name && <span className="rounded bg-gold/15 px-1.5 text-[10.5px] text-gold">chat default</span>}</div>
                     <div className="mt-0.5 text-[12px] text-mute">{[m.params, m.quant, `${m.size_gb} GB`, m.max_ctx ? `up to ${k(m.max_ctx)} context` : null].filter(Boolean).join(" · ")}</div>
                     <div className="mt-1.5"><Caps m={m} /></div>
-                    {ALIASES[m.name]?.blurb && <div className="mt-1.5 max-w-md text-[11.5px] text-faint">{ALIASES[m.name].blurb}</div>}
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
                     {m.loaded ? <button className="btn !py-1 text-xs" disabled={busy !== null} onClick={() => unloadModel(m)}>{busy === m.name ? <Loader2 size={13} className="animate-spin" /> : <PowerOff size={13} />} Unload</button>
@@ -121,9 +120,9 @@ export function ModelManager() {
                       : fitsAll ? <span>Fits on the GPU with up to <span className="text-ink">{k(m.fit_ctx)}</span> context</span>
                       : <span className="text-warn">Too big to run fully on the GPU; part runs on the CPU (slower)</span>}
                   </div>
-                  <label className="flex items-center justify-end gap-2 text-mute">Context
+                  <label className="flex items-center justify-end gap-2 text-mute" title={`Best context = the Thinking slider's King. Lower levels use part of it: ${(m.ladder || []).map((c) => k(c)).join(" / ")}`}>Best context
                     <select className="field !w-auto !py-1 text-[12px]" value={m.ctx_setting} onChange={(e) => setCtx(m.name, Number(e.target.value))}>
-                      <option value={0}>Automatic ({k(Math.min(Number(settings.num_ctx) || 16384, m.fit_ctx || Infinity))})</option>
+                      <option value={0}>{k(m.best_ctx)} · {m.best_source.startsWith("your RTX") ? "your 3090 guide" : "automatic"}</option>
                       {CTX_CHOICES.filter((c) => !m.max_ctx || c <= m.max_ctx).map((c) => <option key={c} value={c}>{k(c)}{fitsAll && c > m.fit_ctx ? " (capped to fit)" : ""}</option>)}
                     </select>
                   </label>

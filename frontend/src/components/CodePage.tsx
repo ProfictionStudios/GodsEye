@@ -8,7 +8,7 @@ import {
 import { api, codeApi, streamPost, type AgentInfo, type CodeEntry } from "../api";
 import { LogoMark } from "./Logo";
 import { Toggle } from "./ui";
-import { EffortMenu } from "./Chat";
+import { EffortMenu, useCtxTable } from "./Chat";
 import { useApp } from "../store";
 import { EFFORTS, modelLabel } from "../models";
 
@@ -292,7 +292,8 @@ export default function CodePage() {
   const menu = useRef<HTMLDivElement>(null);
   const cur = agents.find((a) => a.id === agent);
   const agentName = agent === "demon" ? "Demon" : cur?.name ?? agent;
-  const model = cmodel || appModel;
+  const model = cmodel && (!models.length || models.includes(cmodel)) ? cmodel : appModel;   // a folder's saved model may have been deleted since
+  const ctxTable = useCtxTable();
 
   const refreshChats = (r = root) => { if (r) codeApi.sessions(r).then(setChats).catch(() => {}); };
   const lastCtx = (ms: CMsg[]) => [...ms].reverse().find((m) => m.ctx)?.ctx ?? null;
@@ -382,7 +383,7 @@ export default function CodePage() {
     if (!root) return;
     setCtxOpen(true); setCtxData(null);
     const { summary, history } = context(msgs);
-    codeApi.context({ root, history, summary, prompt: text, edit, effort, web, mcp: mcpOn, cmds }).then(setCtxData).catch(() => {});
+    codeApi.context({ root, history, summary, prompt: text, edit, effort, web, mcp: mcpOn, cmds, model: agent === "demon" ? model : undefined }).then(setCtxData).catch(() => {});
   };
 
   const turnOnEdit = (v: boolean) => {
@@ -697,7 +698,7 @@ export default function CodePage() {
                     {models.map((m) => <option key={m} value={m}>{modelLabel(m)}{BEST_CODE[0] === m ? " (best for code)" : ""}</option>)}
                   </select>
                 )}
-                {agent === "demon" && <EffortMenu value={effort} onChange={setEffort} />}
+                {agent === "demon" && <EffortMenu value={effort} onChange={setEffort} ctx={ctxTable[model]?.code_ladder} source={ctxTable[model]?.source} />}
                 <select className="field !w-auto !py-1 !pl-2.5 text-[12px]" value={agent} onChange={(e) => setAgent(e.target.value)} title="Who works on the project">
                   <option value="demon">Demon (local)</option>{agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                 </select>

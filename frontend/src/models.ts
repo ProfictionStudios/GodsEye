@@ -1,16 +1,6 @@
-// Friendly names for the local models. The real Demon AI id is always shown next to it on the Models page.
-export interface Alias { name: string; tag: string; blurb: string }
-
-export const ALIASES: Record<string, Alias> = {
-  "qwen3.5:9b": { name: "Demon O1 Fast", tag: "Fast", blurb: "Smallest model (9B): the quickest replies and the lightest on VRAM." },
-  "qwen3.5:27b": { name: "Demon O1 Writing", tag: "Writing", blurb: "27B model: balanced, a good pick for writing and summaries." },
-  "qwen3.6:27b": { name: "Demon O1 Coding", tag: "Coding", blurb: "27B model: suggested for code and structured answers." },
-  "qwen3.8:27b": { name: "Demon O1 Advanced", tag: "Advanced", blurb: "Newest 27B model: best all-round answers. The default." },
-  "qwen3.6:35b": { name: "Demon O1 Advanced XL", tag: "Advanced XL", blurb: "Largest model (35B): deepest answers, slowest, uses the most VRAM." },
-};
-
-export const modelLabel = (id?: string) => (id ? ALIASES[id]?.name ?? `Demon · ${id}` : "Demon");
-export const modelTag = (id?: string) => (id ? ALIASES[id]?.tag ?? "" : "");
+// Models are shown by their real Demon AI (Ollama) name, e.g. qwen3.8:27b or gemma4:26b-a4b-it-mtp-q4_K_M.
+export const modelLabel = (id?: string) => id || "Demon";
+export const kTok = (n: number) => (n >= 1024 ? `${Math.round(n / 1024)}K` : String(n));
 
 export const EFFORTS: { name: string; desc: string }[] = [
   { name: "Low", desc: "Quick, direct answers. Fastest." },

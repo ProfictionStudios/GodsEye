@@ -1,52 +1,68 @@
 # God's Eye: handover
 
-Written automatically 2026-12-15 01:49 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
+Written automatically 2026-12-15 02:29 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
 
 ## 1. Latest requests and result
 
-- **User** (2026-12-14 20:10 UTC): Something went wrong while you were working. Please continue from where you left off.
-- **User** (2026-12-14 20:11 UTC): alo i want handover md and it hould be updated after every reult automaticaly o i can switch account  *(sent mid-turn)*
-- **User** (2026-12-14 20:13 UTC): @"C:\Users\akash\Downloads\RTX_3090_Local_AI_Model_Guide.pdf" @"C:\Users\akash\Downloads\llama_cpp_two_pc_rpc_setup_progress.pdf"
-jut read thi two firt i have xflow 13 with xg mobile 3080 16 gb with internal gtx 1650 4gb and rog ally with z1 extream with 8 gb vram and xg mobile with rx 6850xt and my primary pc with rtx 3090 jut have it in your mind i will ay what to do next  *(sent mid-turn)*
+- **User** (2026-12-14 20:28 UTC): so i can connect with other pc insanty  *(sent mid-turn)*
+- **User** (2026-12-14 20:20 UTC): This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.
 
-**Claude's latest message** (2026-12-14 20:19 UTC):
+<system-reminder>
+<tools-used-before-summary>Agent, AskUserQuestion, Bash, CrossSessionMessage, Edit, Glob, Grep, Monitor, PowerShell, Read, SendMessage, SendUserFile, Skill, TaskStop, ToolSearch, WebFetch, WebSearch, Write, mcp__Claude_Browser__browser_batch, mcp__Claude_Browser__computer, mcp__Claude_Browser__find, mcp__Claude_Browser__form_input, mcp__Claude_Browser__get_page_text, mcp__Claude_Browser__javascript_tool, mcp__Claude_Browser__ …
+- **User** (2026-12-14 20:38 UTC): [{'type': 'text', 'text': "<system-reminder>\nWhen asked to suggest the user's next message, suggest only a follow-up to your last answer here, never the original session's pending work (its open question, its commit, its push); with no such follow-up, suggest nothing.\n</system-reminder>\n\n"}, {'type': 'text', 'text': 'i want absalute best so measure and fint the best context size or find online and max for 3090'}]  *(sent mid-turn)*
+- **User** (2026-12-14 20:57 UTC): Base directory for this skill: C:\Users\akash\AppData\Local\Claude-Data\claude_pzs8sxrjxfjjc\local-agent-mode-sessions\skills-plugin\54f4afdf-75b1-47b0-a032-853a2bed688d\bf2fe3f2-3e1a-4ec2-aea4-5c2aec317655\skills\pdf
 
-> All 265 backend tests pass. Recording that, regenerating the handover, and committing and pushing Batch 3 with the handover setup:
+# PDF Processing Guide
+
+## Overview
+
+This guide covers essential PDF processing operations using Python libraries and command-line tools. For advanced features, JavaScript libraries, and detailed examples, see REFERENCE.md. If you need to fill out a PDF form, read FORMS.md and follow its instructions.
+
+## Quick Start
+
+```python
+from pypdf import PdfReader, PdfWriter
+
+# Read a PD …
+
+**Claude's latest message** (2026-12-14 20:59 UTC):
+
+> The last context test is still filling `glm-4.7-flash` to 128K; it's slow at reading very long text. When it finishes, the speed and power tests and God's Eye's benchmark start automatically, then I'll write the PDF. Expected total is still about an hour.
 
 ## 2. State right now
 
 - **Backend** http://127.0.0.1:8700 is up. Jobs: 0 running, 0 queued.
 - **Git** branch `main`. Uncommitted: 
 ```
- M backend/app/comfy.py
- M backend/app/pipeline/api.py
- M backend/app/pipeline/newmodel.py
- M backend/app/pipeline/providers.py
- M backend/app/pipeline/runner.py
- M backend/app/pipeline/stages.py
- M backend/app/pipeline/validators.py
- M backend/tests/test_pipeline.py
- M docs/pipeline/GODSEYE_PENDING_ISSUES.md
- M docs/pipeline/GODSEYE_PIPELINE_ARCHITECTURE.md
- M docs/pipeline/GODSEYE_REDESIGN_PROGRESS.md
- M docs/pipeline/GODSEYE_SESSION_HANDOFF.md
- M docs/pipeline/GODSEYE_TEST_RESULTS.md
- M frontend/src/components/AssetPipeline.tsx
- M frontend/src/components/InspectViewer.tsx
- M frontend/src/components/ModelViewer.tsx
- M frontend/src/components/NewModel.tsx
- M frontend/src/pipelineApi.ts
+A  .gitattributes
+ M HANDOVER.md
+A  backend/app/cluster.py
+M  backend/app/codeagent.py
+M  backend/app/config.py
+M  backend/app/core/hardware.py
+M  backend/app/core/providers.py
+M  backend/app/core/registry.py
+M  backend/app/main.py
+M  backend/app/qwen.py
+M  backend/app/routing.py
+A  backend/tests/test_cluster.py
+A  backend/tests/test_context_ladder.py
+A  cluster/GodsEye-Connect.bat
+A  cluster/GodsEye-Worker.bat
+A  cluster/README.md
+M  frontend/src/api.ts
+M  frontend/src/components/Chat.tsx
+A  frontend/src/components/ClusterPanel.tsx
+M  frontend/src/components/CodePage.tsx
+M  frontend/src/components/ModelManager.tsx
+M  frontend/src/components/RightPanel.tsx
+M  frontend/src/components/settings/ContextLength.tsx
+M  frontend/src/models.ts
  m vendor/mesh2motion-app
-?? CLAUDE.md
-?? HANDOVER.md
-?? backend/app/pipeline/geometry.py
-?? backend/blender/optimise_mesh.py
-?? backend/tests/test_geometry.py
-?? frontend/src/components/GeometryWorkspace.tsx
-?? scripts/
 ```
 - **Last commits**
 ```
+6c0b102 Redesign Batch 3: Geometry workspace (optimise stage, presets, automatic preset, viewer looks, TRELLIS geometry-only) + auto-updated HANDOVER.md
 bf30106 Redesign Batch 2: New Model workspace, per-workspace AI agent, simplified 3D main screen
 c45ed0e Redesign Batch 1: audit of the 3D workflow and the Unity texture artefacts
 d72884b P3-SAM: Windows install (Sonata from config, numpy<2) and ranger trial - bun once, no eyes
@@ -54,7 +70,6 @@ d72884b P3-SAM: Windows install (Sonata from config, numpy<2) and ranger trial -
 dc00d0e PartLLM: Windows install (sdpa patch) and ranger trial - not good enough for hair/eyes
 d8ee08b Pipeline docs: PartLLM size and Windows check (9.84 GB, flash-attn blocker, sdpa route)
 ce47b9c Pipeline docs: link the part-model research from the handoff and issue #52
-c2cb4fa Pipeline: research of part models for hair, eyes and eyebrows (nothing downloaded)
 ```
 - **Newest pipeline projects** (name, where it stands, id):
   - chest geometry-only (Batch 3 test): Optimise mesh: Waiting for approval (`f7c0ce2b82964656`)

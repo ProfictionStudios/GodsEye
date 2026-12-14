@@ -864,7 +864,8 @@ def _tok(x) -> int:
     return int(len(t) / 3.6) + (1 if t else 0)
 
 
-def breakdown(root: Path, history: list[dict], summary: str | None, prompt: str, edit: bool, effort, net: bool, mcp_ids: list[str], cmds: bool) -> dict:
+def breakdown(root: Path, history: list[dict], summary: str | None, prompt: str, edit: bool, effort, net: bool, mcp_ids: list[str], cmds: bool,
+              ctx_max: int | None = None) -> dict:
     """Context window usage, part by part, the way Claude Code's /context shows it."""
     from . import mcptools
     schemas = []
@@ -876,7 +877,7 @@ def breakdown(root: Path, history: list[dict], summary: str | None, prompt: str,
     msgs = sum(_tok(m.get("content", "")) for m in history[-30:]) + _tok(prompt)
     parts = [("Messages", msgs), ("System tools", _tok(st["builtin_tools"])), ("MCP tools", _tok(st["mcp_tools"]) if schemas else 0),
              ("System prompt", _tok(st["system"])), ("Memory files", _tok(st["memory"])), ("Compacted summary", _tok(st["summary"]))]
-    mx = st["ctx_max"]
+    mx = ctx_max or st["ctx_max"]
     used = sum(v for _, v in parts)
     buf = int(mx * 0.2)
     return {"max": mx, "used": used, "parts": [{"name": n, "tokens": v} for n, v in parts], "autocompact_buffer": buf,
@@ -930,7 +931,8 @@ async def run(root: Path, prompt: str, history: list[dict], files: list[str], ed
     studio_on = studiotools.wanted(prompt, is_unity(root))
     S = setup(root, edit, effort, net, summary, mcp_schemas, cmds, studio_on)
     ec, unity, tools, ctx_max = S["ec"], S["unity"], S["tools"], S["ctx_max"]
-    ctx_max, ctx_note = await routing.num_ctx_for(model, ctx_max)   # stays on the GPU (or the per-model setting)
+    ctx_max, _ = await routing.effort_ctx(model, effort, floor=32768)   # Thinking level's share of the model's best context, at least 32K
+    ctx_max, ctx_note = await routing.num_ctx_for(model, ctx_max, own=False)   # stays on the GPU
     if ctx_note:
         yield {"type": "tool", "name": "model", "summary": ctx_note, "path": None}
     rm = S["repomap"]

@@ -65,6 +65,8 @@ from .anim import api as _anim_api   # noqa: E402  Mesh2Motion Studio + RGB Moca
 app.include_router(_anim_api.router)
 from .pipeline import api as _pipe_api, runner as _pipe_runner   # noqa: E402  3D Asset Pipeline: stages, versions, approvals (/api/pipeline/*)
 app.include_router(_pipe_api.router)
+from . import cluster as _cluster   # noqa: E402  GPU pool: worker PCs on your Wi-Fi (llama.cpp RPC), their GPUs and VRAM (/api/cluster/*)
+app.include_router(_cluster.router)
 app.add_middleware(CORSMiddleware, allow_origins=sorted(C.ALLOWED_ORIGINS), allow_methods=["*"], allow_headers=["*"])
 
 
@@ -2637,14 +2639,28 @@ class ContextIn(BaseModel):
     web: bool | None = None
     mcp: list[str] = []
     cmds: bool = True
+    model: str | None = None
 
 
 @app.post("/api/code/context")
-def code_context(b: ContextIn):
+async def code_context(b: ContextIn):
     """What fills the context window right now, part by part (like Claude Code's /context)."""
     r = _code_root(b.root)
     net = bool(C.get_settings().get("internet")) if b.web is None else b.web
-    return codeagent.breakdown(r, b.history, b.summary, b.prompt, b.edit, b.effort, net, b.mcp, b.cmds)
+    mx = None
+    if b.model:   # the same length the Code turn will use: the Thinking level's share of this model's best context, capped to the GPU
+        mx, _ = await routing.effort_ctx(b.model, b.effort, floor=32768)
+        mx, _ = await routing.num_ctx_for(b.model, mx, own=False)
+    return await asyncio.to_thread(codeagent.breakdown, r, b.history, b.summary, b.prompt, b.edit, b.effort, net, b.mcp, b.cmds, mx)
+
+
+@app.get("/api/models/context")
+async def models_context():
+    """Best context per installed model (the Thinking slider's King) and the length each Thinking level uses."""
+    try:
+        return await routing.context_table()
+    except routing.RoutingError as e:
+        raise HTTPException(503, str(e))
 
 
 @app.get("/api/code/last")

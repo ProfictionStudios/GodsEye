@@ -61,7 +61,7 @@ async def plan(model: dict, ctx: int) -> dict:
     mode: gpu (all on the GPU), gpu+ram (Ollama puts the overflow in system RAM: slower), too_big (does not fit even with RAM), remote."""
     if model.get("provider") != "ollama" or not model.get("kv_per_token"):
         return {"mode": "remote" if model.get("provider") != "ollama" else "unknown", "ctx": ctx}
-    m = {"size_gb": model["size_gb"], "kv_per_token": model["kv_per_token"], "max_ctx": model.get("max_ctx")}
+    m = {"size_gb": model["size_gb"], "kv_per_token": model["kv_per_token"], "max_ctx": model.get("max_ctx"), "kv_fixed_gb": model.get("kv_fixed_gb") or 0}
     b = await routing.vram_budget()
     budget = b.get("budget_gb") or 0
     r = sysmon.ram()
@@ -90,7 +90,7 @@ async def make_room(provider_id: str, model: dict | None, ctx: int) -> list[str]
         return []
     if provider_id == "ollama" and model and model.get("kv_per_token"):
         budget = (await routing.vram_budget()).get("budget_gb") or 0
-        need = routing.need_gb({"size_gb": model["size_gb"], "kv_per_token": model["kv_per_token"]}, ctx)
+        need = routing.need_gb({"size_gb": model["size_gb"], "kv_per_token": model["kv_per_token"], "kv_fixed_gb": model.get("kv_fixed_gb") or 0}, ctx)
         held = sum(m["vram_gb"] for m in others)
         if need + held <= budget * 0.95:
             return []   # everything fits: keep them (no reload for the next agent that uses them)

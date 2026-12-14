@@ -126,6 +126,7 @@ class OllamaProvider(Provider):
                     "layers": info.get(f"{arch}.block_count"), "max_ctx": info.get(f"{arch}.context_length"),
                     "caps": sorted(set(caps)), "embedding": "embedding" in caps,
                     "kv_per_token": routing.kv_bytes_per_token(info, arch, routing.kv_type()) if self.id == "ollama" else routing.kv_bytes_per_token(info, arch),
+                    "kv_fixed_gb": round(routing.kv_fixed_bytes(info, arch, routing.kv_type() if self.id == "ollama" else "f16") / 2**30, 3),
                     "loaded": {"size_gb": round(p.get("size", 0) / 2**30, 2), "vram_gb": round(p.get("size_vram", 0) / 2**30, 2),
                                "context": p.get("context_length"), "expires": p.get("expires_at"),
                                "gpu_share": round(100 * p.get("size_vram", 0) / max(1, p.get("size", 1)))} if p else None,

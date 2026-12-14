@@ -82,7 +82,7 @@ export interface LiveSystem {
 
 export interface CatalogModel {
   name: string; size_gb: number; params?: string; param_b?: number; quant?: string; arch: string; moe: boolean; caps: string[]; max_ctx?: number;
-  kv_per_token?: number; kv_type: string; version: number; fit_ctx: number; ctx_setting: number;
+  kv_per_token?: number; kv_type: string; version: number; fit_ctx: number; ctx_setting: number; best_ctx: number; best_source: string; ladder: number[];
   loaded: { vram_gb: number; size_gb: number; context?: number; expires?: string } | null;
 }
 export interface RouteRow { task: string; name: string; desc: string; needs: string[]; pinned: string; auto_rule: string; eligible: string[]; model?: string | null; why?: string; auto?: boolean; error?: string }
@@ -96,6 +96,7 @@ export const api = {
   status: () => j<Status>("/api/status"),
   systemLive: () => j<LiveSystem>("/api/system/live"),
   modelsRouting: () => j<RoutingTable>("/api/models/routing"),
+  modelsContext: () => j<{ levels: string[]; models: Record<string, { best: number; source: string; ladder: number[]; code_ladder: number[]; max_ctx?: number }> }>("/api/models/context"),
   ollamaLoad: (model: string, num_ctx?: number) => post<any>("/api/ollama/load", { model, num_ctx }),
   ollamaUnload: (model: string) => post<any>("/api/ollama/unload", { model }),
   comfyDeep: () => j<Service>("/api/services/comfyui"),
@@ -314,3 +315,16 @@ export async function watchJob(id: string, onEvent: (e: JobEvent) => void, signa
   const res = await fetch(`/api/jobs/${id}/events`, { signal });
   await readSSE(res, (e) => e.type === "job" && onEvent(e));
 }
+
+// ---- GPU pool: worker PCs on your private network (cluster/GodsEye-Worker.bat), each GPU's VRAM and the total
+export interface ClusterGpu { pc: string; where: "this PC" | "worker"; ip: string | null; online: boolean; id: string; name: string; total_mb: number; free_mb: number; used_mb: number; integrated?: boolean; source: string }
+export interface ClusterWorker { ip: string; name: string; tag: string; backend: string; rpc_port: number; devices: { id: string; name: string; total_mb: number; free_mb: number }[]; online?: boolean; latency_ms?: number | null; error?: string; tag_ok?: boolean; seen?: number }
+export interface ClusterStatus {
+  tag: string; gpus: ClusterGpu[]; workers: ClusterWorker[]; missing: { ip: string; name: string }[]; manual: string[]; connected_at?: number | null; offline: string[];
+  total: { gpus: number; pcs: number; vram_gb: number; free_gb: number; this_pc_gb: number; workers_gb: number };
+}
+export const cluster = {
+  status: () => j<ClusterStatus>("/api/cluster/status"),
+  connect: (addresses: string[] = []) => post<ClusterStatus>("/api/cluster/connect", { addresses }),
+  forget: (ip?: string) => post<ClusterStatus>("/api/cluster/forget", { addresses: ip ? [ip] : [] }),
+};

@@ -68,19 +68,47 @@ def kv_bytes_per_token(info: dict, arch: str, ktype: str = "f16") -> int | None:
     if not blocks:
         return None
     layers = int(blocks) - int(g("nextn_predict_layers") or 0)
-    interval = g("full_attention_interval")
-    full = layers // int(interval) if interval else layers
+    bpe = {"f16": 2.0, "q8_0": 34 / 32, "q4_0": 18 / 32}[ktype]
+    rank = g("attention.kv_lora_rank")
+    if rank:   # multi-head latent attention (DeepSeek style, e.g. GLM-4.7-Flash): one compressed latent + rope key per layer and token
+        return int(layers * (int(rank) + int(g("rope.dimension_count") or 64)) * bpe)
     kvh = g("attention.head_count_kv") or g("attention.head_count")
-    if isinstance(kvh, list):
-        kvh = max(kvh)
     heads = g("attention.head_count")
     heads = max(heads) if isinstance(heads, list) else heads
     kl = g("attention.key_length") or (int(g("embedding_length")) // int(heads) if heads and g("embedding_length") else None)
     if not (kvh and kl):
         return None
     vl = g("attention.value_length") or kl
-    bpe = {"f16": 2.0, "q8_0": 34 / 32, "q4_0": 18 / 32}[ktype]
+    pattern = g("attention.sliding_window_pattern")   # True = sliding-window layer: its cache has a fixed size, it does not grow
+    if isinstance(pattern, list) and g("attention.sliding_window"):
+        full = [i for i, swa in enumerate(pattern[:layers]) if not swa]
+        return int(sum(int(kvh[i] if isinstance(kvh, list) else kvh) for i in full) * (int(kl) + int(vl)) * bpe)
+    if isinstance(kvh, list):
+        kvh = max(kvh)
+    interval = g("full_attention_interval")
+    if interval:
+        full = layers // int(interval)
+    elif g("attention.sliding_window") and arch == "gpt-oss":   # gpt-oss alternates sliding-window and full layers
+        full = layers // 2
+    else:
+        full = layers
     return int(full * int(kvh) * (int(kl) + int(vl)) * bpe)
+
+
+def kv_fixed_bytes(info: dict, arch: str, ktype: str = "f16") -> int:
+    """Cache of the sliding-window layers: a fixed size (window + one batch), whatever the context length."""
+    g = lambda k: info.get(f"{arch}.{k}")
+    win = g("attention.sliding_window")
+    if not win or not g("block_count"):
+        return 0
+    layers = int(g("block_count")) - int(g("nextn_predict_layers") or 0)
+    bpe = {"f16": 2.0, "q8_0": 34 / 32, "q4_0": 18 / 32}[ktype]
+    kvh = g("attention.head_count_kv") or g("attention.head_count") or 0
+    kl = g("attention.key_length_swa") or g("attention.key_length") or 0
+    vl = g("attention.value_length_swa") or g("attention.value_length") or kl
+    pattern = g("attention.sliding_window_pattern")
+    swa = [i for i, s in enumerate(pattern[:layers]) if s] if isinstance(pattern, list) else (list(range(layers // 2)) if arch == "gpt-oss" else [])
+    return int(sum(int(kvh[i] if isinstance(kvh, list) else kvh) for i in swa) * (int(kl) + int(vl)) * (int(win) + 512) * bpe)
 
 
 def _version(m: dict) -> float:
@@ -117,6 +145,7 @@ async def catalog() -> list[dict]:
             "basename": info.get("general.basename"), "moe": "moe" in arch or bool(info.get(f"{arch}.expert_count")),
             "caps": sh.get("capabilities") or ["completion"], "max_ctx": info.get(f"{arch}.context_length"),
             "kv_per_token": kv_bytes_per_token(info, arch, kt), "kv_type": kt,
+            "kv_fixed_gb": round(kv_fixed_bytes(info, arch, kt) / 2**30, 3),
         }
         m["version"] = _version(m)
         p = loaded.get(t["name"])
@@ -134,7 +163,7 @@ OVERHEAD_PER_32K = 0.35    # compute buffers grow with context
 
 
 def need_gb(m: dict, ctx: int) -> float:
-    kv = (m["kv_per_token"] or 0) * ctx / 2**30
+    kv = (m["kv_per_token"] or 0) * ctx / 2**30 + (m.get("kv_fixed_gb") or 0)
     return m["size_gb"] + kv + OVERHEAD_GB + OVERHEAD_PER_32K * ctx / 32768
 
 
@@ -169,11 +198,86 @@ def fit_ctx(m: dict, budget_gb: float) -> int:
     if not m.get("kv_per_token"):
         return 0
     per_tok = m["kv_per_token"] / 2**30 + OVERHEAD_PER_32K / 32768
-    room = budget_gb - m["size_gb"] - OVERHEAD_GB
+    room = budget_gb - m["size_gb"] - OVERHEAD_GB - (m.get("kv_fixed_gb") or 0)
     if room <= 0:
         return 0
     n = int(room / per_tok) // 1024 * 1024
     return min(n, int(m["max_ctx"] or n))
+
+
+# ---------------------------------------------------------------- best context per model (the Thinking slider's "King")
+# From the user's "RTX 3090 Local AI Model Guide", section 5 "Recommended starting configuration". Checked on this RTX 3090 on
+# 15 Dec 2026 (q8_0 KV cache, flash attention on): real VRAM growth after one request at that context, measured with nvidia-smi.
+# Every model stayed fully on the GPU (nothing on the CPU).
+GUIDE_CTX = {
+    "qwen3.5:4b": (32768, 4.46),
+    "gemma4:26b-a4b-it-mtp-q4_K_M": (65536, 19.44),
+    "qwen3.8:27b": (32768, 18.12),
+    "qwen3-coder:30b": (32768, 19.2),
+    "gpt-oss:20b": (32768, 12.66),
+    "glm-4.7-flash:latest": (32768, 18.84),
+    "llama3.2:latest": (32768, 4.25),   # not in the guide: treated like its other small model (Qwen3.5 4B, 32K)
+}
+GUIDE_FAMILY = {"qwen3.5": 32768, "gemma4": 65536, "qwen3.8": 32768, "qwen3-coder": 32768, "gpt-oss": 32768, "glm-4.7-flash": 32768}
+# Share of the best context for each Thinking level (Low, Medium, High, Extra, Max, Ultra, King). Few distinct values on purpose:
+# Demon AI reloads a model whenever its context changes, so neighbouring levels share a size.
+EFFORT_SHARE = [0.5, 0.5, 0.5, 0.75, 0.75, 0.75, 1.0]
+LADDER_FLOOR = 8192
+
+
+def best_ctx(m: dict | None, name: str, settings: dict | None = None, card_gb: float | None = None) -> tuple[int, str]:
+    """(tokens, where the number comes from) for the top Thinking level. Your own per-model setting wins, then your guide."""
+    s = settings if settings is not None else C.get_settings()
+    cap = int((m or {}).get("max_ctx") or 0) or 10**9
+    own = int((s.get("model_ctx") or {}).get(name) or 0)
+    if own:
+        return min(own, cap), "your setting in Settings > Models"
+    if name in GUIDE_CTX:
+        return min(GUIDE_CTX[name][0], cap), f"your RTX 3090 guide (measured here: {GUIDE_CTX[name][1]:g} GB, all on the GPU)"
+    fam = name.split(":")[0]
+    if fam in GUIDE_FAMILY:
+        return min(GUIDE_FAMILY[fam], cap), "your RTX 3090 guide"
+    if m and m.get("kv_per_token") and card_gb:
+        for c in (32768, 16384, 8192):
+            if c <= cap and need_gb(m, c) <= card_gb:
+                return c, "largest of 32K / 16K / 8K that fits this GPU (model not in your guide)"
+    return min(8192, cap), "8K default (model not in your guide)"
+
+
+def ladder(best: int, floor: int = LADDER_FLOOR) -> list[int]:
+    """Context for each Thinking level, from Low to King (= best)."""
+    low = min(best, floor)
+    return [max(low, int(best * f) // 1024 * 1024) for f in EFFORT_SHARE]
+
+
+def _level(effort) -> int:
+    try:
+        return max(0, min(len(EFFORT_SHARE) - 1, int(effort)))
+    except (TypeError, ValueError):
+        return 1
+
+
+async def effort_ctx(model: str, effort, floor: int = LADDER_FLOOR) -> tuple[int, str]:
+    """Context for a chat or Code turn at this Thinking level: a share of the model's best context (King = all of it)."""
+    try:
+        m = next((x for x in await catalog() if x["name"] == model), None)
+    except RoutingError:
+        m = None
+    best, src = best_ctx(m, model)
+    return ladder(best, floor)[_level(effort)], src
+
+
+async def context_table() -> dict:
+    """Best context and the per-level ladder for every installed model (the Thinking menu shows it)."""
+    cat = await catalog()
+    gpu = await asyncio.to_thread(services.gpu_info)
+    card = (gpu.get("total_mb", 0) / 1024 - 1.6) if gpu.get("available") else None
+    out = {}
+    for m in cat:
+        best, src = best_ctx(m, m["name"], card_gb=card)
+        out[m["name"]] = {"best": best, "source": src, "ladder": ladder(best), "code_ladder": ladder(best, 32768),
+                          "max_ctx": m.get("max_ctx"), "need_gb_at_best": round(need_gb(m, best), 2) if m.get("kv_per_token") else None}
+    return {"levels": ["Low", "Medium", "High", "Extra", "Max", "Ultra", "King"], "models": out}
 
 
 # ---------------------------------------------------------------- routing
@@ -240,9 +344,12 @@ async def table() -> dict:
     budget = b.get("budget_gb") or 0
     s = C.get_settings()
     per_ctx = s.get("model_ctx") or {}
+    card = (b["total_gb"] - 1.6) if b.get("available") else None
     for m in cat:
         m["fit_ctx"] = fit_ctx(m, budget)
         m["ctx_setting"] = int(per_ctx.get(m["name"]) or 0)
+        m["best_ctx"], m["best_source"] = best_ctx(m, m["name"], {}, card)   # the guide's value (what Automatic means)
+        m["ladder"] = ladder(best_ctx(m, m["name"], s, card)[0])
     rows = []
     for t, spec in TASKS.items():
         row = {"task": t, "name": spec["name"], "desc": spec["desc"], "needs": spec["needs"], "pinned": pinned(t),
@@ -278,18 +385,19 @@ def max_ctx_with_ram(m: dict, budget_gb: float, ram_free_gb: float) -> int:
     if not m.get("kv_per_token"):
         return 0
     per_tok = m["kv_per_token"] / 2**30 + OVERHEAD_PER_32K / 32768
-    room = budget_gb + max(0.0, ram_free_gb - RAM_RESERVE_GB) - m["size_gb"] - OVERHEAD_GB
+    room = budget_gb + max(0.0, ram_free_gb - RAM_RESERVE_GB) - m["size_gb"] - OVERHEAD_GB - (m.get("kv_fixed_gb") or 0)
     n = int(room / per_tok) // 1024 * 1024 if room > 0 else 0
     return min(n, int(m["max_ctx"] or n))
 
 
-async def num_ctx_for(model: str, requested: int) -> tuple[int, str]:
-    """Context to request for a model: the per-model setting (if any) or the request, never above the model's own maximum.
+async def num_ctx_for(model: str, requested: int, own: bool = True) -> tuple[int, str]:
+    """Context to request for a model: the per-model setting (if any, and own=True) or the request, never above the model's own
+    maximum. own=False: the request already comes from the Thinking ladder (which starts from the per-model setting).
     GPU only (default): capped so model + KV cache stay on the GPU. With "Use RAM when the GPU is full" (ram_context) or Combined mode:
     the full context is kept and Demon AI (Ollama) places the part that does not fit in VRAM in system RAM, as long as free RAM
     (minus a reserve for Windows, Davency and Blender) can take it. Returns (num_ctx, note)."""
     s = C.get_settings()
-    want = int((s.get("model_ctx") or {}).get(model) or 0) or int(requested)
+    want = (int((s.get("model_ctx") or {}).get(model) or 0) if own else 0) or int(requested)
     try:
         cat = await catalog()
         m = next((x for x in cat if x["name"] == model), None)

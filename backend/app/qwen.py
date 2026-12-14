@@ -235,10 +235,12 @@ async def run(cid: str, model: str, settings: dict, user_text: str, it: str, fol
     from . import routing
     from .projectmemory import compiler, context as ctxman
     preset = ctxman.chosen(cid)
-    if preset:   # the chat's own context preset (FAST / BALANCED / PROJECT / EXTENDED) replaces the global length
+    if preset:   # the chat's own context preset (FAST / BALANCED / PROJECT / EXTENDED) replaces the Thinking level's length
         opts["num_ctx"] = ctxman.PRESETS[preset]["tokens"]
+    else:        # the Thinking level's share of this model's best context (King = the best, from the user's 3090 guide or own setting)
+        opts["num_ctx"], _ = await routing.effort_ctx(model, effort)
     await routing.make_room(model)   # one big Demon model on the GPU at a time
-    opts["num_ctx"], ctx_note = await routing.num_ctx_for(model, opts["num_ctx"])   # per-model setting, capped to what stays on the GPU
+    opts["num_ctx"], ctx_note = await routing.num_ctx_for(model, opts["num_ctx"], own=False)   # capped to what stays on the GPU
     if ctx_note:
         yield {"type": "status", "text": ctx_note[0].upper() + ctx_note[1:]}
     ctx_report = None

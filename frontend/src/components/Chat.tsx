@@ -6,7 +6,7 @@ import { Bot, Cloud, Code2, Download, GitBranch, Globe, Zap } from "lucide-react
 import { core } from "../coreApi";
 import { api, streamChat, watchJob, type AgentInfo, type Deliver, type Job, type Media, type Msg, type ToolRec } from "../api";
 import { useApp } from "../store";
-import { EFFORTS, modelLabel } from "../models";
+import { EFFORTS, kTok, modelLabel } from "../models";
 import { LogoMark } from "./Logo";
 import { JobProgress, MediaList } from "./Media";
 import { Toggle } from "./ui";
@@ -259,7 +259,18 @@ const MODE_HELP: Record<Mode, string> = {
   "3d": "Describe an object. Demon writes the prompt, an image is drawn, then built into a textured 3D model (about 10 minutes).",
 };
 
-export function EffortMenu({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+// Context per Thinking level for every installed model (King = the model's best context on this GPU). Loaded once, shared.
+let ctxCache: Promise<Record<string, { best: number; source: string; ladder: number[]; code_ladder: number[] }>> | null = null;
+export function useCtxTable() {
+  const [t, setT] = useState<Record<string, { best: number; source: string; ladder: number[]; code_ladder: number[] }>>({});
+  useEffect(() => {
+    if (!ctxCache) ctxCache = api.modelsContext().then((r) => r.models).catch(() => { ctxCache = null; return {}; });
+    ctxCache.then(setT);
+  }, []);
+  return t;
+}
+
+export function EffortMenu({ value, onChange, ctx, source }: { value: number; onChange: (v: number) => void; ctx?: number[]; source?: string }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const last = EFFORTS.length - 1;
@@ -282,6 +293,8 @@ export function EffortMenu({ value, onChange }: { value: number; onChange: (v: n
             style={{ ["--fill" as any]: `${(value / last) * 100}%` }} onChange={(e) => onChange(+e.target.value)} />
           <div className="flex justify-between text-[10px] text-faint">{["Low", "Med", "High", "Extra", "Max", "Ultra", "King"].map((n, i) => <button key={n} onClick={() => onChange(i)} className={`transition-colors ${i === value ? "font-medium text-gold" : "hover:text-mute"}`}>{n}</button>)}</div>
           <p key={"d" + value} className="fadeup mt-3 text-[12px] leading-snug text-mute">{EFFORTS[value].desc}</p>
+          {ctx && ctx.length === EFFORTS.length && <p className="mt-2 text-[11.5px] text-faint" title={source ? `King = this model's best context, from ${source}` : undefined}>
+            Context: <span className="text-ink">{kTok(ctx[value])} tokens</span>{value === last ? " (this model's best)" : ` · King: ${kTok(ctx[last])}`}</p>}
         </div>
       )}
     </div>
@@ -400,6 +413,7 @@ function OptionsMenu({ models, model, setModel, agentList, target, pickTarget, a
 
 export default function ChatView() {
   const { activeId, setActiveId, models, model, setModel, status, conversations, refreshConversations, newChat, setPage, settings, saveSettings, folderId, folders, refreshFolders, taskCount, page, setCtx } = useApp();
+  const ctxTable = useCtxTable();
   const [agentList, setAgentList] = useState<AgentInfo[]>([]);
   const [target, setTarget] = useState("local");
   const [agentCtx, setAgentCtx] = useState(false);
@@ -684,7 +698,7 @@ export default function ChatView() {
               )}
               <div className="ml-auto flex items-center gap-2">
                 {uploading && <span className="text-[11px] text-faint">uploading…</span>}
-                {(mode === "auto" || mode === "chat") && <EffortMenu value={effort} onChange={changeEffort} />}
+                {(mode === "auto" || mode === "chat") && <EffortMenu value={effort} onChange={changeEffort} ctx={ctxTable[model]?.ladder} source={ctxTable[model]?.source} />}
                 <OptionsMenu models={models} model={model} setModel={setModel} agentList={agentList} target={target} pickTarget={pickTarget} agentCtx={agentCtx} setAgentCtx={setAgentCtx} />
                 {busy ? (
                   <button className="flex h-9 w-9 items-center justify-center rounded-lg bg-ink text-bg transition-transform hover:scale-105" onClick={stop} title="Stop generating"><Square size={14} fill="currentColor" /></button>
