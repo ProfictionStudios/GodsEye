@@ -198,6 +198,8 @@ class LocalHDMesh(Provider):
             params["view_assets"] = {v: asset(p) for v, p in other.items()}
         if multi and ctx.settings.get("view_mp"):      # resolution of the views MiniMax H3 draws for the missing sides (default 1.0 MP)
             params["view_mp"] = max(0.5, min(4.0, float(ctx.settings["view_mp"])))
+        if ctx.settings.get("geometry_only") and not multi:   # TRELLIS.2 without its texture branch (comfy.geometry_only, issue #58)
+            params["geometry_only"] = True
         j = jobs.new_job("model3d", params)
         await jobs.enqueue(j)
         return Result(job_id=j["id"], note=("multi-view: " + ", ".join(["front", *other]) + " sent") if multi else "single view")
@@ -571,6 +573,72 @@ def _budget(ctx: RunContext) -> int:
     if ctx.spec.get("poly_budget"):
         return max(100, min(200_000, int(ctx.spec["poly_budget"])))
     return bl.POLY_BUDGETS.get(str(quality_modes.get("budget")), 6000)
+
+
+# ------------------------------------------------------------------ optimisation (redesign Batch 3)
+# polygon presets: targets in triangles. Targets, not promises: the result's real count is measured and shown
+OPTIMISE_PRESETS = {"original": None, "high": 500_000, "balanced": 100_000, "optimised": 30_000, "low": 5_000}
+OPTIMISE_OPS = ("merge_by_distance", "remove_degenerate", "remove_loose", "recalc_normals", "limited_dissolve", "planar", "decimate", "voxel_remesh")
+CLEANUP_OPS = ["merge_by_distance", "remove_degenerate", "remove_loose", "recalc_normals"]
+
+
+class LocalOptimise(JobProvider):
+    """Clean-up and simplification in the 3D Engine (backend/blender/optimise_mesh.py) as one new version, measured against its input
+    both ways. settings: ops (list from OPTIMISE_OPS; default the clean-up set, plus decimate when a target is given), preset (a key of
+    OPTIMISE_PRESETS) or target_tris, merge_mm, dissolve_deg, planar_deg, voxel_mm, fragment_share. Never retopology; voxel remesh only
+    when listed."""
+    key, stage, title = "blender_optimise", "optimise", "3D Engine optimise (Blender: clean up, dissolve, decimate)"
+
+    def available(self) -> dict:
+        from ..services import find_blender
+        return {"ok": bool(find_blender()), "reason": "" if find_blender() else "3D Engine (Blender) is not installed"}
+
+    @staticmethod
+    def config(settings: dict) -> dict:
+        target = settings.get("target_tris")
+        preset = settings.get("preset")
+        if preset is not None and preset not in OPTIMISE_PRESETS:
+            raise ValueError(f"preset must be one of {', '.join(OPTIMISE_PRESETS)}")
+        if target is None and preset:
+            target = OPTIMISE_PRESETS[preset]
+        ops = list(settings.get("ops") or (CLEANUP_OPS + (["decimate"] if target else [])))
+        bad = [o for o in ops if o not in OPTIMISE_OPS]
+        if bad:
+            raise ValueError(f"unknown operation(s): {', '.join(bad)}")
+        if "decimate" in ops and not target:
+            raise ValueError("decimate needs a polygon target (target_tris or a preset other than 'original')")
+        cfg = {"ops": ops, "target_tris": int(target) if target else None}
+        for k, lo, hi in (("merge_mm", 0.0, 50.0), ("dissolve_deg", 0.1, 45.0), ("planar_deg", 0.1, 45.0), ("voxel_mm", 0.05, 200.0),
+                          ("fragment_share", 0.0, 0.2)):
+            if settings.get(k) is not None:
+                cfg[k] = max(lo, min(hi, float(settings[k])))
+        if cfg["target_tris"] is not None:
+            cfg["target_tris"] = max(100, min(5_000_000, cfg["target_tris"]))
+        return cfg
+
+    async def run(self, ctx: RunContext) -> Result:
+        self.config(ctx.settings)              # refuse bad settings before a job is queued
+        return await super().run(ctx)
+
+    async def work(self, ctx: RunContext, job: dict) -> list[Output]:
+        import asyncio
+        from .. import jobs
+        v = ctx.inputs[0]
+        path = store.file_path(v, "mesh")
+        if not path:
+            raise ValueError(f"{v['kind']} v{v['number']} has no mesh file")
+        cfg = self.config(ctx.settings)
+        await jobs.emit(job, progress=0.1, message=f"Optimising {v['kind']} v{v['number']}: {', '.join(cfg['ops'])}"
+                                                   + (f" (target {cfg['target_tris']:,} triangles)" if cfg["target_tris"] else ""))
+        out = Path(tempfile.mkdtemp(prefix="ge_opt_")) / "optimised.glb"
+        rep = await asyncio.to_thread(validators.optimise_file, path, out, cfg)
+        io = rep.get("input_to_result_mm") or {}
+        preset = ctx.settings.get("preset")
+        return [Output("optimised_mesh", [{"src": str(out), "role": "mesh", "name": "optimised.glb"}], model="3D Engine optimise",
+                       settings={"optimise": rep, "ops": cfg["ops"], "preset": preset, "options": cfg}, parent_id=v["id"],
+                       summary=f"Optimised {v['kind']} v{v['number']}: {', '.join(cfg['ops'])}; {rep['triangles_before']:,} -> "
+                               f"{rep['triangles_after']:,} triangles" + (f" (target {cfg['target_tris']:,})" if cfg["target_tris"] else "")
+                               + f"; surface moved p95 {io.get('p95')} mm, max {io.get('max')} mm.")]
 
 
 class LocalRetopo(JobProvider):
@@ -1504,7 +1572,7 @@ class BlenderInspect(Provider):
 
 REGISTRY: dict[str, list[Provider]] = {k: [] for k in STAGES}
 for _p in (LocalReference(), LocalHDMesh(), TripoMesh("hd_mesh", "v3.1-20260211"), TripoMesh("prod_mesh", "P2-20260801"), BlenderInspect(),
-           LocalRepair(), LibraryImport(), LocalSegment(), LocalPartsEdit(), LocalRetopo(), LocalUV(), LocalTextureBake(), TripoTexture(),
+           LocalRepair(), LocalOptimise(), LibraryImport(), LocalSegment(), LocalPartsEdit(), LocalRetopo(), LocalUV(), LocalTextureBake(), TripoTexture(),
            LocalTextureEdit(), LocalAutoRig(), Mesh2MotionRig(), TripoRig(), MoMaskMotion(), StudioMotion(), TripoRetarget(), BlenderExport()):
     REGISTRY[_p.stage].append(_p)
 

@@ -10,16 +10,26 @@ const VIEWS: { dir: ViewDir; label: string }[] = [
   { dir: "top", label: "Top" }, { dir: "bottom", label: "Bottom" },
 ];
 
+type Look = "textured" | "solid" | "wire" | "normals" | "faces" | "xray";
+const LOOKS: { key: Look; label: string; tip: string }[] = [
+  { key: "solid", label: "Solid", tip: "Neutral clay: the shape only" },
+  { key: "wire", label: "Wireframe", tip: "Solid with every edge drawn" },
+  { key: "textured", label: "Textured", tip: "The file's own materials" },
+  { key: "normals", label: "Normals", tip: "Colour by the shading normal (smooth or faceted, flipped areas show as odd colours)" },
+  { key: "faces", label: "Faces", tip: "Face orientation: blue = front (outside), red = back (inverted or open surface)" },
+  { key: "xray", label: "X-ray", tip: "Transparent: see inner shells, hidden pieces and cavities" },
+];
+
 export default function InspectViewer({ url, className = "h-[420px]", initialLook = "textured" }: { url: string; className?: string;
-  initialLook?: "textured" | "solid" | "wire" }) {
+  initialLook?: Look }) {
   const [view, setView] = useState<{ dir: ViewDir; n: number }>({ dir: "persp", n: 0 });
   const [reset, setReset] = useState(0);
-  const [look, setLook] = useState<"textured" | "solid" | "wire">(initialLook);
+  const [look, setLook] = useState<Look>(initialLook);
   const [stats, setStats] = useState(true);
   const [bounds, setBounds] = useState(false);
   const [info, setInfo] = useState<ViewerInfo | null>(null);
   const [err, setErr] = useState("");
-  const shading: Shading = look === "solid" ? "clay" : "pbr";
+  const shading: Shading = ({ solid: "clay", wire: "clay", textured: "pbr", normals: "normals", faces: "orientation", xray: "xray" } as const)[look];
   const wire: WireMode = look === "wire" ? "overlay" : "off";
   const b = (on: boolean) => `rounded px-2 py-1 text-[11px] ${on ? "bg-raised text-ink" : "text-mute hover:text-ink"}`;
   const go = (dir: ViewDir) => setView((v) => ({ dir, n: v.n + 1 }));
@@ -33,14 +43,14 @@ export default function InspectViewer({ url, className = "h-[420px]", initialLoo
         <span className="mx-1 h-4 w-px bg-line" />
         {VIEWS.map((v) => <button key={v.dir} className={b(view.dir === v.dir)} onClick={() => go(v.dir)}>{v.label}</button>)}
         <span className="mx-1 h-4 w-px bg-line" />
-        <button className={b(look === "wire")} onClick={() => setLook("wire")}>Wireframe</button>
-        <button className={b(look === "solid")} onClick={() => setLook("solid")}>Solid</button>
-        <button className={b(look === "textured")} onClick={() => setLook("textured")}>Textured</button>
+        {LOOKS.map((l) => <button key={l.key} className={b(look === l.key)} title={l.tip} onClick={() => setLook(l.key)}>{l.label}</button>)}
         <span className="mx-1 h-4 w-px bg-line" />
         <button className={b(stats)} onClick={() => setStats((x) => !x)}><BarChart3 size={12} className="inline" /> Statistics</button>
         <button className={b(bounds)} onClick={() => setBounds((x) => !x)}><Square size={12} className="inline" /> Bounding box</button>
       </div>
       {err && <div className="absolute inset-x-2 bottom-2 rounded bg-panel/90 px-2 py-1 text-[11.5px] text-bad">Could not load the model: {err}</div>}
+      {look === "faces" && <div className="absolute bottom-2 right-2 rounded-md bg-panel/90 px-2 py-1 text-[11px] backdrop-blur">
+        <span style={{ color: "#4278f5" }}>■</span> front (outside) · <span style={{ color: "#eb4242" }}>■</span> back (inverted or open)</div>}
       {stats && info && (
         <div className="absolute bottom-2 left-2 max-w-[60%] rounded-md bg-panel/90 px-2.5 py-1.5 text-[11px] leading-relaxed backdrop-blur">
           <div><Box size={11} className="inline text-gold" /> {info.vertices.toLocaleString()} vertices · {info.triangles.toLocaleString()} triangles · {info.meshes} mesh{info.meshes === 1 ? "" : "es"}</div>

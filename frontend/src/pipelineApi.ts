@@ -66,6 +66,12 @@ export type PGalleryItem = { id: string; name: string; updated: number; thumb: s
   textures: string | null };
 export type PReferencePic = { project_id: string; project: string; version_id: string; url: string; view: string; created: number };
 
+// redesign Batch 3: the Geometry workspace
+export type PGeoOp = { key: string; stage: string; label: string; does: string };
+export type PGeoOptions = { ops: PGeoOp[]; presets: Record<string, number | null>; cleanup: string[]; auto_steps: string[] };
+export type PGeoAuto = { status?: "running" | "done" | "stopped"; steps?: string[]; step?: string | null; error?: string;
+  done?: { step: string; result: string; run?: string; version?: string }[]; started?: number; updated?: number };
+
 export const ACTIVE = new Set(["PENDING", "RUNNING", "VALIDATING"]);
 
 export const pipeline = {
@@ -98,4 +104,7 @@ export const pipeline = {
     post<{ prompt: string; notes: string[]; agent: string; model: string; note: string }>("/api/pipeline/new-model/picture-prompt", { description, agent }),
   newModel: (b: PNewModel) => post<PNewModelResult>("/api/pipeline/new-model", b),
   gallery: () => j<{ projects: PGalleryItem[]; references: PReferencePic[] }>("/api/pipeline/gallery"),
+  geometryOptions: () => j<PGeoOptions>("/api/pipeline/geometry/options"),
+  geometryAuto: (pid: string, b: { steps: string[]; optimise?: Record<string, unknown>; retopo?: Record<string, unknown>; uv?: Record<string, unknown> }) =>
+    post<{ started: boolean; steps: string[] }>(`/api/pipeline/projects/${pid}/geometry/auto`, b),
 };

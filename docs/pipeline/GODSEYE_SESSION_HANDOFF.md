@@ -49,22 +49,34 @@ Then:
 
 **Status**
 - Batch 1 (audit): done. [GODSEYE_REDESIGN_AUDIT.md](GODSEYE_REDESIGN_AUDIT.md).
-- Batch 2 (New Model workspace): done and tested live. Architecture §3.16. Progress table: [GODSEYE_REDESIGN_PROGRESS.md](GODSEYE_REDESIGN_PROGRESS.md).
+- Batch 2 (New Model workspace): done and tested live. Architecture §3.16.
+- Batch 3 (Geometry workspace): done and tested live. Architecture §3.17.
+- Progress table: [GODSEYE_REDESIGN_PROGRESS.md](GODSEYE_REDESIGN_PROGRESS.md).
 
 **Where the code is**
-- Backend: `pipeline/agent.py`, `pipeline/newmodel.py`.
-- Frontend: `NewModel.tsx`, `AgentSelect.tsx`, and the main screen in `ThreeD.tsx`.
+- Batch 2: `pipeline/agent.py`, `pipeline/newmodel.py`; `NewModel.tsx`, `AgentSelect.tsx`, the main screen in `ThreeD.tsx`.
+- Batch 3:
+  - `blender/optimise_mesh.py`, `pipeline/geometry.py`;
+  - `LocalOptimise` and the presets in `pipeline/providers.py`;
+  - `optimise_checks` in `validators.py`;
+  - `comfy.geometry_only`;
+  - `GeometryWorkspace.tsx`, the workspace tabs in `AssetPipeline.tsx`, and the new looks in `InspectViewer.tsx` / `ModelViewer.tsx`.
 
-**Next: Batch 3 (geometry and topology)**
-- manual / automatic operation checklist;
-- Blender decimate, planar and limited dissolve as versions with actual counts;
-- inspection views;
-- polygon presets;
-- the TRELLIS.2 texture branch (#58).
+**Next: Batch 4 (Textures workspace)**
+- a large prompt and a separate reference-image upload, passed as real image inputs;
+- Generate and Regenerate, both keeping the geometry and UVs;
+- per-map previews and per-map regeneration where a backend can;
+- texture history.
+
+A text-prompted texture generator is still missing locally (audit §2): research it first, and download nothing without the user's yes.
+
+**Automatic handover:** `HANDOVER.md` at the repo root is rewritten after every turn by a Stop hook (`scripts/update_handover.py`, in the user's `~/.claude/settings.json`). It copies this section, the progress table and the newest issues, so keep them current.
 
 **Batch 5 must fix the Unity texture artefacts (#63):** padding of empty texels, and seams.
 
-**Live test project:** "treasure chest" `e360ea96385c44bd` (New Model test). HD mesh v1 waits for the user's approval; approvals are the user's.
+**Live test projects:**
+- "treasure chest" `e360ea96385c44bd` (New Model test): HD mesh v1 waits for the user's approval; approvals are the user's.
+- "chest geometry-only (Batch 3 test)" `f7c0ce2b82964656`: its HD mesh was approved for the test, labelled as such. Repair and optimise v1 were approved by the automatic preset. Optimise v2 (Low poly 5K) waits for the user.
 
 **Restarting:** `backend\restart.ps1` started from the tool with `Start-Process -Wait` never returns, because it waits for the server it started. Run it without `-Wait`.
 

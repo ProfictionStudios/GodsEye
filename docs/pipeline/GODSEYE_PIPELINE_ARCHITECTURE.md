@@ -544,6 +544,70 @@ The user's redesign brief (audit: [GODSEYE_REDESIGN_AUDIT.md](GODSEYE_REDESIGN_A
   - the older one-step flow stays as "One-step game mesh".
 - `InspectViewer` takes `initialLook`; geometry of a textures-off project opens in Solid.
 
+## 3.17 Redesign Batch 3: the Geometry workspace (11 Dec 2026)
+
+**Optimise stage** (`optimise`, version kind `optimised_mesh`, group geometry; optional, after repair)
+- Script: `backend/blender/optimise_mesh.py`. Provider: `LocalOptimise` (a job). Launcher: `validators.optimise_file`.
+- Operations, always in this order:
+  - merge by distance (tolerance, default 0.1 mm; also deletes duplicated faces);
+  - remove degenerate faces;
+  - remove loose pieces (under 0.2% of the faces, never the largest);
+  - normal correction;
+  - limited dissolve (angle; keeps UV seams and material borders);
+  - planar (Blender's planar decimation);
+  - collapse decimation to a triangle target;
+  - voxel remesh: only when listed. It reports that features under about 2 voxels were lost, and it drops colours and UVs.
+- **Decimation triangulates first:** collapse on the n-gons a dissolve leaves behind tore 267 open edges into the chest; on triangles it kept 0–2.
+- Every step records triangles, faces, vertices, pieces and open edges.
+- The result is measured against its input both ways, on 30,000 sampled surface points:
+  - input → result: lost parts and holes;
+  - result → input: spikes.
+- **Gates** (`validators.optimise_checks`):
+  - surface kept: p95 ≤ 0.5% of the size; 1% for a voxel remesh;
+  - parts lost: ≤ 0.2% of the input's surface farther than 1% of the size;
+  - spikes: max ≤ 2% of the size;
+  - size kept: ≤ 1%;
+  - open edges and non-manifold edges no more than the input's (the same inspection on both).
+  - Reported only: triangles against the target, pieces, warnings.
+- **Polygon presets** (`providers.OPTIMISE_PRESETS`, in triangles): Original (none), High detail 500K, Balanced 100K, Optimised 30K, Low poly 5K.
+  - The UI keeps the user's edited targets in the browser.
+  - The result's real count is measured and shown. A target is never a promise.
+
+**Measured on the treasure chest's HD mesh** (699,261 triangles, 1.49 m)
+
+| Run | Time | Triangles | Surface moved (p95 / max) | Notes |
+|---|---|---|---|---|
+| Clean-up + decimate to 100K | 35 s | 99,999 | 0.09 / 0.45 mm | Merge by distance joined 50,958 seam-split vertices: 1,314 pieces → 1, 99,755 open edges → 2 |
+| Limited dissolve + 30K | 26 s | 30,000 | 0.42 / 1.67 mm | 0 open edges after triangulating first |
+| Planar | 35 s | 249,515 (108,347 n-gons) | 0.38 / 1.41 mm | Split into 2 pieces |
+| Voxel remesh at 4 mm | 9 s | 399,420 | 1.43 / **32.1 mm** | 0.36% of the surface lost: the gate refuses it, as it should |
+
+**Automatic preset** (`pipeline/geometry.py`)
+- `POST /api/pipeline/projects/{pid}/geometry/auto {steps, optimise, retopo, uv}` runs inspect → repair → optimise → retopo → uv, in that order, as a background task.
+- Repair runs only when the newest inspection's repair plan is not empty.
+- A step's output is approved only when every gate passed. The user's Start is that approval; the note says so.
+- The first failed, blocked or empty step stops the chain and gives the reason.
+- Progress is kept in the project state `geometry_auto` (status, step, done, error).
+- `GET /api/pipeline/geometry/options` lists every operation, the stage that really runs it, and the presets.
+
+**TRELLIS.2 geometry only** (issue #58: `comfy.geometry_only`, `prune_to`)
+- The saved model is rewired to the smoothed, decimated mesh (node 238), and every node only the texture needed is pruned: 66 → 42 nodes (sampler, decode, UV unwrap, three bakes, texture application). Node types are checked first.
+- That branch took 2 min 46 s of 7 min 43 s on the chest.
+- New Model's texture setting:
+  - `off` (default): colours kept as the Textures step's source;
+  - `geometry`: no texture branch;
+  - `generator`: shows the colours.
+
+**Frontend**
+- `GeometryWorkspace.tsx`:
+  - the measurements of the current mesh;
+  - Validate;
+  - Manual / Automatic preset;
+  - `OptimisePicker`: presets with editable targets, every operation with what it does, a voxel warning, tolerances;
+  - `OptimiseControls` in the optimise stage.
+- The project view has **workspace tabs**: Generate, Geometry, Topology, Textures, Rig & animation, Export, All stages. It opens on the tab of the next required stage.
+- `InspectViewer` looks: Solid, Wireframe, Textured, **Normals**, **Faces** (front blue, back red), **X-ray**.
+
 ## 4. Batches
 
 | Batch | Delivers | Done when (tests) |

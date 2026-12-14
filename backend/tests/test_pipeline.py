@@ -107,7 +107,8 @@ def test_state_machine_allows_only_the_documented_path():
 
 def test_workflow_follows_the_target_and_real_providers():
     printing = [w["stage"] for w in stages.workflow({"target": "print"})]
-    assert printing == ["reference", "hd_mesh", "inspect", "repair", "export"]          # no texture, UV or rig for a print
+    # no texture, UV or rig for a print; optimise (redesign Batch 3) is optional, like repair: a 700k-triangle mesh is heavy to slice
+    assert printing == ["reference", "hd_mesh", "inspect", "repair", "optimise", "export"]
     game = stages.workflow({"target": "game", "topology": "quad"})
     keys = [w["stage"] for w in game]
     assert "hd_mesh" in keys and "prod_mesh" not in keys                               # no local Smart Mesh provider yet

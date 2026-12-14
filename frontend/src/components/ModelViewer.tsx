@@ -5,7 +5,7 @@ import { TransformControls } from "three/examples/jsm/controls/TransformControls
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 
-export type Shading = "pbr" | "nonormal" | "base" | "clay" | "normals";
+export type Shading = "pbr" | "nonormal" | "base" | "clay" | "normals" | "orientation" | "xray";
 export type WireMode = "off" | "overlay" | "only";
 export type ViewDir = "persp" | "front" | "back" | "left" | "right" | "top" | "bottom";
 export type Tool = "none" | "move" | "rotate" | "scale" | "pivot";
@@ -426,6 +426,16 @@ function applyLook(s: any, wire: WireMode, shading: Shading) {
       if (shading === "base") nm = new THREE.MeshBasicMaterial({ map: m.map ?? null, color: m.map ? 0xffffff : m.color });
       else if (shading === "clay") nm = new THREE.MeshStandardMaterial({ color: 0xb9b4aa, roughness: 0.85, metalness: 0 });
       else if (shading === "normals") nm = new THREE.MeshNormalMaterial();
+      else if (shading === "orientation") {   // Blender's Face Orientation: front faces blue, back faces red (inverted or open surfaces)
+        nm = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+        nm.onBeforeCompile = (sh: any) => {
+          sh.fragmentShader = sh.fragmentShader.replace("#include <dithering_fragment>",
+            "#include <dithering_fragment>\n gl_FragColor.rgb = gl_FrontFacing ? vec3(0.26, 0.47, 0.96) : vec3(0.92, 0.26, 0.26);");
+        };
+        nm.customProgramCacheKey = () => "face-orientation";
+      }
+      else if (shading === "xray") nm = new THREE.MeshStandardMaterial({ color: 0x9fb6d0, roughness: 0.6, metalness: 0, transparent: true, opacity: 0.3,
+        depthWrite: false, side: THREE.DoubleSide });
       else if (shading === "nonormal") { nm = m.clone(); nm.normalMap = null; }
       else nm = m;
       nm.wireframe = wire === "only";

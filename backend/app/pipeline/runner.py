@@ -74,6 +74,13 @@ async def validate_version(v: dict, spec: dict, run_id: str | None) -> dict:
             checks += validators.parts_checks((v.get("settings") or {}).get("segment") or {})
         if v["kind"] == "retopo_mesh":
             checks += validators.retopo_checks((v.get("settings") or {}).get("retopo") or {})
+        if v["kind"] == "optimised_mesh":
+            # measured against its input: both ways on the surface, and the same inspection before and after
+            before = validators.last_report(v["parent_id"]) if v.get("parent_id") else None
+            if v.get("parent_id") and before is None:
+                pv = store.version(v["parent_id"])
+                before = await validators.inspect(store.file_path(pv, "mesh")) if pv else None
+            checks += validators.optimise_checks((v.get("settings") or {}).get("optimise") or {}, before, rep)
         if v["kind"] == "repaired_mesh" and v.get("parent_id"):
             # measured against its input: a repair that made anything worse never becomes current (the input stays: the rollback)
             before = validators.last_report(v["parent_id"]) or await validators.inspect(store.file_path(store.version(v["parent_id"]), "mesh"))

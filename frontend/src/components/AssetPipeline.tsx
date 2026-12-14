@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, Check, ChevronDown, ChevronRight, Cloud, Layers, Loader2, Lock, Plus, RefreshCw, Sparkles, Upload, X } from "lucide-react";
 import { api } from "../api";
-import { ACTIVE, pipeline, type PCheck, type PDetail, type PNew, type PProject, type PProvider, type PRepairPlan, type PRigCheck, type PStage, type PSubjects, type PTextureEdit, type PTripo, type PVersion } from "../pipelineApi";
+import { ACTIVE, pipeline, type PCheck, type PDetail, type PGeoOptions, type PNew, type PProject, type PProvider, type PRepairPlan, type PRigCheck, type PStage, type PSubjects, type PTextureEdit, type PTripo, type PVersion } from "../pipelineApi";
 import InspectViewer from "./InspectViewer";
+import { GeometryPanel, OptimiseControls } from "./GeometryWorkspace";
 import ModelViewer from "./ModelViewer";
 import { Toggle } from "./ui";
 
@@ -623,8 +624,9 @@ function Compare({ versions }: { versions: PVersion[] }) {
   );
 }
 
-function StageRow({ s, d, busy, onRun, onRetry, onVersion, onPartsEdit, onTextureEdit }: {
-  s: PStage; d: PDetail; busy: boolean; onRun: (stage: string, b: { provider?: string; settings?: Record<string, unknown>; variants?: number }) => void;
+function StageRow({ s, d, busy, geoOpts, onRun, onRetry, onVersion, onPartsEdit, onTextureEdit }: {
+  s: PStage; d: PDetail; busy: boolean; geoOpts?: PGeoOptions | null;
+  onRun: (stage: string, b: { provider?: string; settings?: Record<string, unknown>; variants?: number }) => void;
   onRetry: (rid: string) => void; onVersion: (vid: string, a: "approve" | "reject" | "restore") => void;
   onPartsEdit: (vid: string, ops: Record<string, unknown>[]) => Promise<void>;
   onTextureEdit: (vid: string, b: PTextureEdit) => Promise<void>;
@@ -659,7 +661,7 @@ function StageRow({ s, d, busy, onRun, onRetry, onVersion, onPartsEdit, onTextur
       <button className="flex w-full items-center gap-2 text-left" onClick={() => setOpen(!open)}>
         {open ? <ChevronDown size={15} className="text-mute" /> : <ChevronRight size={15} className="text-mute" />}
         <span className="text-[14px] font-medium">{s.title}</span>
-        {!s.required && <span className="text-[11px] text-faint">when measurements ask for it</span>}
+        {!s.required && <span className="text-[11px] text-faint">{s.stage === "optimise" ? "when you choose" : "when measurements ask for it"}</span>}
         <span className={`ml-auto rounded-md px-2 py-0.5 text-[11px] ${tone(r?.state)}`}>{active && <Loader2 size={11} className="mr-1 inline animate-spin" />}{status}</span>
       </button>
       {open && (
@@ -710,6 +712,9 @@ function StageRow({ s, d, busy, onRun, onRetry, onVersion, onPartsEdit, onTextur
           )}
           {s.stage === "repair" && <RepairControls pid={d.project.id} refresh={d.events.length} busy={busy} canRun={!!p?.available && !active}
             onRun={(settings) => onRun("repair", { provider: prov, settings })} />}
+          {s.stage === "optimise" && <OptimiseControls opts={geoOpts ?? null} canRun={!!canRun} busy={busy}
+            triangles={(() => { const v = d.stages.flatMap((x) => x.versions).find((x) => x.current && GEOMETRY_KINDS.includes(x.kind)); const r = v?.validation?.report; return r?.triangles ?? r?.faces; })()}
+            onRun={(settings) => onRun("optimise", { provider: prov, settings })} />}
           {s.stage === "segment" && (
             <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
               <select className="field !w-auto !py-1 text-xs" value={gran} onChange={(e) => setGran(e.target.value)}>
@@ -741,7 +746,7 @@ function StageRow({ s, d, busy, onRun, onRetry, onVersion, onPartsEdit, onTextur
           {s.stage === "rig" && <RigControls d={d} prov={prov} canRun={!!canRun} busy={busy} onRun={(settings) => onRun("rig", { provider: prov, settings })} />}
           {s.stage === "animation" && <MotionControls prov={prov} canRun={!!canRun} onRun={(settings) => onRun("animation", { provider: prov, settings })} />}
           {s.stage === "export" && <ExportControls d={d} canRun={!!canRun} onRun={(settings) => onRun("export", { provider: prov, settings })} />}
-          {!["reference", "hd_mesh", "prod_mesh", "texture", "repair", "segment", "retopo", "uv", "rig", "animation", "export"].includes(s.stage) && (
+          {!["reference", "hd_mesh", "prod_mesh", "texture", "repair", "optimise", "segment", "retopo", "uv", "rig", "animation", "export"].includes(s.stage) && (
             <button className="btn btn-gold mt-3 !py-1.5 text-xs" disabled={!canRun} onClick={() => onRun(s.stage, { provider: prov })}>
               {s.stage === "inspect" ? "Inspect newest mesh" : `Run ${s.title}`}</button>
           )}
@@ -775,16 +780,26 @@ function StageRow({ s, d, busy, onRun, onRetry, onVersion, onPartsEdit, onTextur
 // rigged, animated, exported. Nothing is ever overwritten, so any of them can be looked at, downloaded or made the one in use again.
 const KIND_LABEL: Record<string, string> = {
   hd_mesh: "Original AI-generated mesh", prod_mesh: "Smart mesh (production topology)", repaired_mesh: "Repaired (fixed) mesh",
-  retopo_mesh: "Retopologized game mesh", uv: "UV-unwrapped mesh", parts: "Split into parts", texture_set: "Textured", rig: "Rigged",
+  optimised_mesh: "Optimised (cleaned / decimated) mesh", retopo_mesh: "Retopologized game mesh", uv: "UV-unwrapped mesh", parts: "Split into parts", texture_set: "Textured", rig: "Rigged",
   animation: "Animated", export: "Exported",
 };
 
-const GEOMETRY_KINDS = ["hd_mesh", "prod_mesh", "repaired_mesh", "retopo_mesh", "parts", "uv"];
+const GEOMETRY_KINDS = ["hd_mesh", "prod_mesh", "repaired_mesh", "optimised_mesh", "retopo_mesh", "parts", "uv"];
+// the project's workspaces (redesign Part 12): each shows only its own stages; Texture Fixing arrives with Batch 5
+const WORKSPACES: { key: string; label: string; stages: string[] }[] = [
+  { key: "generate", label: "Generate", stages: ["reference", "hd_mesh", "prod_mesh"] },
+  { key: "geometry", label: "Geometry", stages: ["inspect", "repair", "optimise", "segment"] },
+  { key: "topology", label: "Topology", stages: ["retopo", "uv"] },
+  { key: "textures", label: "Textures", stages: ["texture"] },
+  { key: "rig", label: "Rig & animation", stages: ["rig", "animation"] },
+  { key: "export", label: "Export", stages: ["export"] },
+  { key: "all", label: "All stages", stages: [] },
+];
 
 function ModelVersions({ d, busy, onApprove, onJoin }: { d: PDetail; busy: boolean; onApprove: (vid: string) => void;
   onJoin: (vid: string, parts: string[]) => void }) {
   const all = d.stages.flatMap((s) => s.versions).filter((v) => v.files.some((f) => f.role === "mesh" && /\.(glb|gltf)$/i.test(f.name)));
-  const order = ["hd_mesh", "prod_mesh", "repaired_mesh", "retopo_mesh", "parts", "uv", "texture_set", "rig", "animation", "export"];
+  const order = ["hd_mesh", "prod_mesh", "repaired_mesh", "optimised_mesh", "retopo_mesh", "parts", "uv", "texture_set", "rig", "animation", "export"];
   all.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || a.number - b.number);
   const [vid, setVid] = useState<string>(() => all.find((v) => v.kind === "hd_mesh")?.id || all[0]?.id || "");
   const v = all.find((x) => x.id === vid) || all[0];
@@ -809,7 +824,7 @@ function ModelVersions({ d, busy, onApprove, onJoin }: { d: PDetail; busy: boole
       </div>
       <div className="mt-1 text-[11.5px] text-mute">{v.summary?.split("[")[0] || ""}</div>
       <InspectViewer key={v.id} url={pipeline.file(v.id, "mesh")} className="mt-2 h-[420px]"
-        initialLook={d.project.state?.new_model?.textures === "off" && GEOMETRY_KINDS.includes(v.kind) ? "solid" : "textured"} />
+        initialLook={["off", "geometry"].includes(d.project.state?.new_model?.textures) && GEOMETRY_KINDS.includes(v.kind) ? "solid" : "textured"} />
       <div className="mt-1 text-[11px] text-faint">{all.length} version(s) with a model. Nothing is overwritten: every stage adds a version, so the original AI mesh is always here. {mesh.name}</div>
     </div>
   );
@@ -884,6 +899,10 @@ export default function AssetPipeline({ onBack }: { onBack: () => void }) {
   const [busy, setBusy] = useState(false);
   const [specBusy, setSpecBusy] = useState(false);
   const [err, setErr] = useState("");
+  const [geoOpts, setGeoOpts] = useState<PGeoOptions | null>(null);
+  const [ws, setWs] = useState<string | null>(null);      // workspace tab; null = the one where the work is next
+  useEffect(() => { pipeline.geometryOptions().then(setGeoOpts).catch(() => setGeoOpts(null)); }, []);
+  useEffect(() => { setWs(null); }, [sel]);
 
   const loadList = useCallback(() => pipeline.projects().then(setList).catch((e) => setErr(e.message)), []);
   const load = useCallback(async (pid: string) => {
@@ -897,7 +916,8 @@ export default function AssetPipeline({ onBack }: { onBack: () => void }) {
   // also poll while a New Model project waits for its generation to start (the agent writes the spec first; no run exists yet)
   const nmWaiting = !!d?.project.state?.new_model && !d.stages.some((s) => (s.stage === "hd_mesh" || s.stage === "prod_mesh") && s.latest_run)
     && Date.now() / 1000 - d.project.created < 900;
-  const anyActive = !!d?.stages.some((s) => s.latest_run && ACTIVE.has(s.latest_run.state)) || nmWaiting;
+  const autoRunning = d?.project.state?.geometry_auto?.status === "running";
+  const anyActive = !!d?.stages.some((s) => s.latest_run && ACTIVE.has(s.latest_run.state)) || nmWaiting || autoRunning;
   useEffect(() => {
     if (!sel || !anyActive) return;
     const t = setInterval(() => load(sel), 3000);
@@ -914,6 +934,10 @@ export default function AssetPipeline({ onBack }: { onBack: () => void }) {
     try { await pipeline.spec(sel, force); } catch (e: any) { setErr(e.message); } finally { setSpecBusy(false); load(sel); }
   };
   const sp = d?.project.spec;
+  // the workspace tab: the user's pick, else the one holding the next required stage that is not done
+  const nextStage = d?.stages.find((s) => s.required && s.latest_run?.state !== "APPROVED" && s.latest_run?.state !== "PASSED");
+  const wsCur = ws || (autoRunning ? "geometry" : WORKSPACES.find((w) => w.key !== "all" && nextStage && w.stages.includes(nextStage.stage))?.key) || "generate";
+  const wsPresent = d ? WORKSPACES.filter((w) => w.key === "all" || d.stages.some((s) => w.stages.includes(s.stage))) : [];
   return (
     <div className="page-in flex h-full min-w-0 flex-1 flex-col">
       <header className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-5 text-[14px]">
@@ -953,7 +977,8 @@ export default function AssetPipeline({ onBack }: { onBack: () => void }) {
                       const r = geo?.latest_run;
                       return <div className="mt-2 rounded-lg border border-gold/25 bg-gold/5 px-3 py-2 text-[12px] text-mute">
                         Made with <b className="text-ink">New model</b>: {nm.mode} mode, agent {nm.agent === "auto" ? "Qwen (local)" : nm.agent},
-                        textures {nm.textures === "off" ? "off (untextured; the Texture stage makes them later)" : "shown from the generator (a draft)"}.
+                        textures {nm.textures === "off" ? "off (untextured; the Texture stage makes them later)" : nm.textures === "geometry"
+                          ? "off, geometry only (the generator made no colours)" : "shown from the generator (a draft)"}.
                         {" "}{!r ? "The agent is writing the spec; the model starts right after." : r.state === "RUNNING" ? `Generating: ${r.job?.message || "running"}.`
                           : r.state === "WAITING_FOR_USER" ? "The model is ready: review it below, then approve it to continue." : `Generation: ${r.state.toLowerCase().replace(/_/g, " ")}.`}
                       </div>; })()}
@@ -968,8 +993,15 @@ export default function AssetPipeline({ onBack }: { onBack: () => void }) {
                   </div>
                   <ModelVersions key={d.project.id} d={d} busy={busy} onApprove={(vid) => act(() => pipeline.approve(vid, "chosen in Model versions"))}
                     onJoin={(vid, parts) => act(() => pipeline.partsEdit(vid, [{ op: "merge", parts, name: "joined" }]))} />
-                  {d.stages.map((s) => (
-                    <StageRow key={s.stage} s={s} d={d} busy={busy}
+                  {/* redesign: one workspace at a time (Generate, Geometry, Topology, Textures, ...); "All stages" keeps the full list */}
+                  <div className="flex flex-wrap gap-1 border-b border-line pb-2">
+                    {wsPresent.map((w) => <button key={w.key} onClick={() => setWs(w.key)}
+                      className={`rounded-md px-3 py-1 text-[12.5px] ${wsCur === w.key ? "bg-raised text-ink" : "text-mute hover:text-ink"}`}>{w.label}</button>)}
+                  </div>
+                  {wsCur === "geometry" && <GeometryPanel d={d} opts={geoOpts} busy={busy} onStarted={() => load(d.project.id)}
+                    onInspect={() => act(() => pipeline.run(d.project.id, "inspect", {}))} />}
+                  {d.stages.filter((s) => wsCur === "all" || (WORKSPACES.find((w) => w.key === wsCur)?.stages || []).includes(s.stage)).map((s) => (
+                    <StageRow key={s.stage} s={s} d={d} busy={busy} geoOpts={geoOpts}
                       onRun={(stage, b) => act(() => pipeline.run(d.project.id, stage, b))}
                       onRetry={(rid) => act(() => pipeline.retry(rid))}
                       onPartsEdit={(vid, ops) => act(() => pipeline.partsEdit(vid, ops))}

@@ -192,6 +192,50 @@ def _h3_add_pictures(wf: dict, top: dict, names: list[str], mp: float):
     wf["last_node_id"], wf["last_link_id"] = nid, lid
 
 
+def prune_to(wf: dict, outputs: set[int]) -> dict:
+    """Keep only the nodes the given output nodes need (and notes); drop every other node and every link that touches one."""
+    nodes = {n["id"]: n for n in wf["nodes"]}
+    links = {l[0]: l for l in wf["links"]}            # [id, from_node, from_slot, to_node, to_slot, type]
+    keep, stack = set(), list(outputs)
+    while stack:
+        nid = stack.pop()
+        if nid in keep or nid not in nodes:
+            continue
+        keep.add(nid)
+        for i in nodes[nid].get("inputs") or []:
+            if i.get("link") is not None and i["link"] in links:
+                stack.append(links[i["link"]][1])
+    wf["nodes"] = [n for n in wf["nodes"] if n["id"] in keep or n["type"] in ("Note", "MarkdownNote")]
+    wf["links"] = [l for l in wf["links"] if l[1] in keep and l[3] in keep]
+    live = {l[0] for l in wf["links"]}
+    for n in wf["nodes"]:
+        for o in n.get("outputs") or []:
+            o["links"] = [x for x in (o.get("links") or []) if x in live]
+    return wf
+
+
+def geometry_only(wf: dict) -> dict:
+    """TRELLIS.2 image-to-3D without its texture branch (redesign Batch 3, issue #58): the saved model is the smoothed, decimated mesh
+    (node 238) instead of the textured one, and everything only the texture needed is removed: the texture sampler (12 steps), its
+    decode, the 700k-face UV unwrap and the colour / normal / AO bakes. Measured on the chest (23 Nov 2026): that branch took 2 min 46 s
+    of the 7 min 43 s in Davency. The template's node ids are checked first, so a changed template fails loudly instead of saving
+    something else."""
+    top = {n["id"]: n for n in wf["nodes"]}
+    want = {322: "Save3DAdvanced", 285: "MeshToFile3D", 238: "MeshSmoothNormals", 186: "DecimateMesh"}
+    wrong = [f"{k} is {top[k]['type'] if k in top else 'missing'} (expected {t})" for k, t in want.items() if top.get(k, {}).get("type") != t]
+    if wrong:
+        raise ComfyError("the TRELLIS.2 template changed, geometry-only cannot be built: " + "; ".join(wrong))
+    links = {l[0]: l for l in wf["links"]}
+    inp = next(i for i in top[285]["inputs"] if i["name"] == "mesh")
+    lid = inp["link"]
+    old = links[lid][1]
+    links[lid][1], links[lid][2] = 238, 0                   # MeshToFile3D (saved) <- MeshSmoothNormals(Decimate(...)): no texture
+    for o in top[old].get("outputs") or []:
+        o["links"] = [x for x in (o.get("links") or []) if x != lid]
+    top[238]["outputs"][0]["links"] = sorted(set((top[238]["outputs"][0].get("links") or []) + [lid]))
+    return prune_to(wf, {322})
+
+
 def build(task: str, p: dict, seed: int, img_name: str | None, tag: str) -> dict:
     if task == "t2i":
         wf = _load("z_image_turbo_int8.json")
@@ -316,6 +360,8 @@ def build(task: str, p: dict, seed: int, img_name: str | None, tag: str) -> dict
                 n["widgets_values"] = [img_name, "image"]
             elif n["type"] == "Save3DAdvanced":
                 n["widgets_values"][0] = f"3d/godseye/{tag}"
+        if p.get("geometry_only"):
+            geometry_only(wf)
         return wf
     raise ValueError(task)
 

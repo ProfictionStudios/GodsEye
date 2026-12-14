@@ -9,9 +9,12 @@ What really happens on Generate:
 4. in the background: the workspace's AI agent writes the asset spec from the pictures and prompt (a failure is recorded, generation
    still starts), then the chosen generation model starts. The HD mesh is kept exactly as the generator made it.
 
-Textures are never generated here: the Textures step does that after the geometry is reviewed. TRELLIS.2 always returns its own
-colours with the mesh; they stay in the HD mesh file as a possible colour source, and the model is shown untextured unless the user
-asks to see the generator's colours.
+Textures are never generated here: the Textures step does that after the geometry is reviewed. textures:
+  off        (default) TRELLIS.2 still paints its colours; they stay in the HD mesh as the Textures step's best colour source (every
+             side), and the model is shown untextured.
+  geometry   TRELLIS.2 without its texture branch (comfy.geometry_only): about 2 min 46 s faster on the 3090 (measured on the chest);
+             the Textures step then starts from the reference pictures.
+  generator  the model opens with TRELLIS.2's own colours (a draft).
 """
 from __future__ import annotations
 
@@ -66,7 +69,7 @@ class NewModelReq(BaseModel):
     views: dict[str, str]                  # {front: asset_id, left?, back?, right?}
     generator: str = "local_single"
     mode: str = "image"                    # image | multi | text
-    textures: str = "off"                  # off | generator (show the generator's own colours where it makes them)
+    textures: str = "off"                  # off (colours kept as a source) | geometry (no texture branch) | generator (show the colours)
     agent: str | None = None               # this workspace's agent (stored as the model3d choice)
     category: str = "prop"
     target: str = "general"
@@ -190,9 +193,10 @@ async def new_model(b: NewModelReq):
         raise HTTPException(400, "topology must be auto, quad or triangle")
     if not b.views.get("front"):
         raise HTTPException(400, "a front picture is needed (upload one, or make one from the description first)")
-    if b.textures not in ("off", "generator") or (b.textures == "generator" and not g["colours"]):
-        raise HTTPException(400, f"{g['name']} makes no colours of its own; textures come from the Textures step" if b.textures == "generator"
-                            else "textures must be off or generator")
+    if b.textures not in ("off", "geometry", "generator"):
+        raise HTTPException(400, "textures must be off, geometry or generator")
+    if b.textures != "off" and not g["colours"]:
+        raise HTTPException(400, f"{g['name']} makes no colours of its own; textures come from the Textures step")
     av = _available(b.generator)
     if not av["ok"]:
         raise HTTPException(409, f"{g['name']} cannot run: {av.get('reason')} (no other model is used without your choice)")
@@ -222,6 +226,8 @@ async def new_model(b: NewModelReq):
     settings: dict = {"views": g["views"] if b.mode != "multi" else "multi"}
     if b.view_mp and g["view_resolution"]:
         settings["view_mp"] = float(b.view_mp)
+    if b.textures == "geometry":
+        settings["geometry_only"] = True
     if stage == "prod_mesh" and b.poly_budget:
         settings["face_limit"] = int(b.poly_budget)
     variants = max(1, min(4, int(b.variants or 1)))

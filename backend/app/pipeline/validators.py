@@ -131,6 +131,57 @@ def repair_file(src: str | Path, out: str | Path, ops: list[str], options: dict 
     return r
 
 
+def optimise_file(src: str | Path, out: str | Path, cfg: dict, timeout: int = 3600) -> dict:
+    """Run backend/blender/optimise_mesh.py (clean-up and simplification; never retopology). The input file is only read."""
+    from ..services import find_blender
+    b = find_blender()
+    if not b:
+        raise RuntimeError("3D Engine (Blender) is not installed")
+    with tempfile.TemporaryDirectory(prefix="ge_opt_") as d:
+        cp, rp = Path(d) / "cfg.json", Path(d) / "r.json"
+        cp.write_text(json.dumps(cfg), encoding="utf-8")
+        subprocess.run([b["exe"], "-b", "--factory-startup", "--python", str(C.BLENDER_SCRIPT.parent / "optimise_mesh.py"), "--", str(src), str(out),
+                        str(cp), str(rp)], capture_output=True, timeout=timeout, creationflags=0x08000000)
+        r = json.loads(rp.read_text(encoding="utf-8")) if rp.is_file() else {"ok": False, "error": "the optimisation wrote no report"}
+    if not r.get("ok"):
+        raise RuntimeError(r.get("error") or "optimisation failed")
+    return r
+
+
+def optimise_checks(opt: dict, before: dict | None, after: dict | None) -> list[dict]:
+    """An optimised mesh against its input. Measured both ways on sampled surface points: input -> result finds lost parts and holes,
+    result -> input finds spikes. Limits are shares of the object's size, so they mean the same for a ring and for a building. A voxel
+    remesh may move the surface more (twice the limit), but never lose parts silently."""
+    size_mm = (opt.get("size_m") or 1) * 1000
+    voxel = "voxel_remesh" in (opt.get("ops") or [])
+    io, oi = opt.get("input_to_result_mm") or {}, opt.get("result_to_input_mm") or {}
+    kept_lim = (0.01 if voxel else 0.005) * size_mm
+    db_, da = opt.get("dimensions_before_m") or [], opt.get("dimensions_after_m") or []
+    dim = max((abs(a - b) for a, b in zip(da, db_)), default=0) * 1000
+    tgt, tris = opt.get("target_triangles"), opt.get("triangles_after")
+    out = [
+        chk("surface kept (input -> result, p95, mm)", io.get("p95"), f"<= {kept_lim:.2f} ({'1%' if voxel else '0.5%'} of the size)",
+            (io.get("p95") or 0) <= kept_lim),
+        chk("parts lost (input surface farther than 1% of the size)", opt.get("surface_lost_share"), "<= 0.002",
+            (opt.get("surface_lost_share") or 0) <= 0.002, note="thin features or pieces that the simplification removed"),
+        chk("spikes (result -> input, max, mm)", oi.get("max"), f"<= {0.02 * size_mm:.2f} (2% of the size)", (oi.get("max") or 0) <= 0.02 * size_mm),
+        chk("size kept (largest side change, mm)", round(dim, 3), f"<= {0.01 * size_mm:.2f} (1% of the size)", dim <= 0.01 * size_mm),
+        chk("triangles against the target", f"{opt.get('triangles_before'):,} -> {tris:,}" if tris is not None else None,
+            f"target {tgt:,}" if tgt else "no target", True if not tgt else tris <= tgt * 1.05, gate=False,
+            note=f"{(opt.get('reduction') or 0):.0%} fewer" + ("" if not tgt or tris <= tgt * 1.05 else "; above the target: the shape needed more")),
+    ]
+    if before and after:      # the same inspection on both: open edges and non-manifold edges after merging the generator's seam splits
+        out += [chk("open edges not more than before", f"{before.get('boundary_edges')} -> {after.get('boundary_edges')}", "<= before",
+                    (after.get("boundary_edges") or 0) <= (before.get("boundary_edges") or 0)),
+                chk("non-manifold edges not more than before", f"{before.get('non_manifold_edges')} -> {after.get('non_manifold_edges')}", "<= before",
+                    (after.get("non_manifold_edges") or 0) <= (before.get("non_manifold_edges") or 0)),
+                chk("pieces", f"{before.get('components')} -> {after.get('components')}", "reported", True, gate=False)]
+    for s in opt.get("steps") or []:
+        if s.get("warning"):
+            out.append(chk(f"{s['op']} warning", s["warning"], "reported", True, gate=False))
+    return out
+
+
 def last_report(version_id: str) -> dict | None:
     """The newest inspection report recorded for a mesh version (validation summary JSON)."""
     for v in reversed(store.validations(version_id)):

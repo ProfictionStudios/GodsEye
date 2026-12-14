@@ -1,5 +1,17 @@
 # Test results
 
+## Redesign Batch 3: Geometry workspace (11–15 Dec 2026)
+
+| Test | Where | Result |
+|---|---|---|
+| `tests/test_geometry.py`, 9 tests | backend | Pass. Covered:<br>• the geometry-only graph drops the texture branch and keeps every link valid;<br>• a changed template is refused;<br>• geometry-only reaches the job;<br>• presets and settings (edited targets win, bad operations refused);<br>• the gates pass a good decimation and refuse lost parts, new holes and moved surfaces, while a voxel remesh may move 1%;<br>• Optimise is optional and makes geometry;<br>• a real Blender run on a cube;<br>• the automatic chain approves only passing steps, skips a needless repair and stops at a failure |
+| Full backend suite | backend | **265 passed** (7 min 43 s). One older test's expected print workflow was updated: Optimise is now an optional stage there too |
+| `optimise_mesh.py` on the chest's HD mesh (699,261 triangles), straight from Blender | CLI | Clean-up + 100K: 35 s, 99,999 triangles, p95 0.09 mm. Limited dissolve + 30K: open edges 2 → 267 until decimation **triangulates first**, then 30,000 and 0 open edges. Planar: 249,515 triangles, 2 pieces. Voxel 4 mm: 0.36% of the surface lost (max 32 mm), so the gate refuses it |
+| TRELLIS.2 geometry only, live (project `f7c0ce2b82964656`) | real backend, RTX 3090 | Davency 4 min 31 s instead of 7 min 43 s; whole run 5 min 24 s instead of 8 min 39 s. GLB 16.8 MB instead of 50.4 MB, with **0 images, 0 textures, no UVs**; 699,305 triangles |
+| Automatic preset, live (inspect, repair, optimise Balanced) | real backend | Inspect measured. Repair: 2 open edges and 1 non-manifold edge → 0, approved. Optimise: 699,304 → 100,000 triangles, p95 0.092 mm, max 0.38 mm, 1 piece, 0 open edges; every gate passed; approved and in use |
+| Manual Low poly 5K, live, through the UI | built-in browser | 100,000 → 5,000 triangles in 4.2 s, p95 1.07 mm, max 3.67 mm. Every gate passed; **waits for the user's approval** (manual runs are never approved automatically) |
+| Geometry tab, presets, viewer looks | built-in browser | Measurements of the in-use mesh; Manual / Automatic switch; Low poly picks a 5,000 target and ticks decimation. The Faces look shows the 5K chest all blue (every face outward), with its legend |
+
 ## Redesign Batch 2: New Model workspace (23 Nov 2026)
 
 | Test | Where | Result |

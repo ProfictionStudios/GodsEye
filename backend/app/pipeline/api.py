@@ -6,11 +6,12 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from ..projectmemory import memory
-from . import compare, context, newmodel, providers, runner, states as S, store, tripo  # noqa: F401  tripo / compare register job kinds
+from . import compare, context, geometry, newmodel, providers, runner, states as S, store, tripo  # noqa: F401  tripo / compare register job kinds
 from .stages import CATEGORIES, INPUT_MODES, STAGES, TARGETS, workflow
 
 router = APIRouter()
 router.include_router(newmodel.router)     # New Model workspace + per-workspace agents (redesign Batch 2)
+router.include_router(geometry.router)     # Geometry workspace: operations and the automatic preset (redesign Batch 3)
 
 
 class NewProject(BaseModel):

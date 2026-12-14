@@ -6,7 +6,7 @@ at a mesh before anyone approves it).
 """
 from dataclasses import dataclass
 
-GEOMETRY_KINDS = ("hd_mesh", "prod_mesh", "repaired_mesh", "retopo_mesh", "parts")
+GEOMETRY_KINDS = ("hd_mesh", "prod_mesh", "repaired_mesh", "optimised_mesh", "retopo_mesh", "parts")
 GROUP = {**{k: "geometry" for k in GEOMETRY_KINDS}, "reference": "reference", "uv": "uv", "texture_set": "texture", "rig": "rig",
          "animation": "animation", "export": "export"}
 # a version of group G is valid only while the group versions it was made from are the project's current ones (Tripo: retopo
@@ -40,6 +40,9 @@ STAGES: dict[str, Stage] = {s.key: s for s in (
           "inspect", None, takes=("geometry",), batch=2),
     Stage("repair", "Repair mesh", "Repairs measured defects as a new version, measured again afterwards.", "repair",
           "repaired_mesh", takes=("geometry",), batch=4),
+    Stage("optimise", "Optimise mesh", "Cleans up and simplifies the approved mesh as a new version: merge by distance, degenerate faces, "
+          "loose pieces, normals, limited dissolve, planar, collapse decimation to a polygon target; a voxel remesh only when asked. "
+          "Measured against its input both ways. Not retopology.", "optimise", "optimised_mesh", needs=("geometry",), batch=11),
     Stage("segment", "Segment", "Splits the mesh into named parts (simple, balanced or detailed).", "segment", "parts",
           needs=("geometry",), batch=5),
     Stage("retopo", "Retopologize", "Rebuilds the approved mesh as quads or triangles with a polygon budget.", "retopo", "retopo_mesh",
@@ -71,7 +74,7 @@ def workflow(spec: dict) -> list[dict]:
     smart = (spec.get("topology") in ("quad", "triangle") and target in ("game", "animation")
              and any(p.available()["ok"] for p in providers.REGISTRY["prod_mesh"]))
     out.append(("prod_mesh" if smart else "hd_mesh", True))
-    out += [("inspect", True), ("repair", False)]
+    out += [("inspect", True), ("repair", False), ("optimise", False)]     # optimise: only when the user asks (redesign Batch 3)
     if spec.get("segmentation"):
         out.append(("segment", True))
     if target != "print":
