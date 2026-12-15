@@ -993,11 +993,14 @@ async def run(root: Path, prompt: str, history: list[dict], files: list[str], ed
         async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10)) as client:
             for rnd in range(30):
                 active = review_model if reviews else model   # the review pass (and any fixes it makes) runs on the Code review route
-                payload = {"model": active, "stream": True, "think": think_now, "keep_alive": "20m", "options": opts, "messages": msgs}
+                think_eff, think_cap, think_note = routing.think_for(active, think_now)   # measured per model (gemma4 off, GLM capped)
+                if think_note and rnd == 0:
+                    yield {"type": "tool", "name": "model", "summary": think_note, "path": None}
+                payload = {"model": active, "stream": True, "think": think_eff, "keep_alive": "20m", "options": opts, "messages": msgs}
                 if rnd < 29:
                     payload["tools"] = tools
                 calls, text, err = [], "", None
-                async for kind, val in qwen._round(client, payload):
+                async for kind, val in qwen.stream(client, payload, think_cap):
                     if kind == "token":
                         text += val
                         yield {"type": "token", "text": val}
@@ -1005,6 +1008,8 @@ async def run(root: Path, prompt: str, history: list[dict], files: list[str], ed
                         yield {"type": "thinking", "text": val}
                     elif kind == "tool_calls":
                         calls += val
+                    elif kind == "retry":
+                        yield {"type": "tool", "name": "model", "summary": routing.THINK_CAP_NOTE.format(model=active, n=val), "path": None}
                     elif kind == "done":
                         used = int(val.get("prompt_eval_count") or 0) + int(val.get("eval_count") or 0)
                         yield {"type": "usage", "used": used, "max": ctx_max}

@@ -1,40 +1,25 @@
 # God's Eye: handover
 
-Written automatically 2026-12-15 11:55 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
+Written automatically 2026-12-15 12:01 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
 
 ## 1. Latest requests and result
 
-- **User** (2026-12-14 21:11 UTC): [Image: original 900x2600, displayed at 892x2576. Multiply coordinates by 1.01 to map to original image.]
-- **User** (2026-12-14 21:31 UTC): [Usage limit reached; a short grace allowance remains, then this turn is cut off without warning. Judge what's left: if it's genuinely only a few steps, finish it properly, then stop and say so without extra polishing. Otherwise don't attempt it all: finish the piece in hand and at most two more like it, then stop. The allowance also pays for any subagents you have running: they don't get this message and will keep going, so it's up to you how to handle them. Either way, end by telling the user their usage limit was reached, what's done and what's left.]
-- **User** (2026-12-14 21:34 UTC): [Earlier usage-limit notes no longer apply. Continue working normally. Don't mention this to the user.]
-- **User** (2026-12-15 06:14 UTC): Another Claude session sent a message:
-<cross-session-message from="local_92900f41-5fa8-40a9-adf2-ef64ffd71093" from-name="GodSEye">
-Please finish the two open checks of your RTX 3090 model benchmark. The user just said in the main God's Eye chat: "continue the benchmark in side chat".
+- **User** (2026-12-14 21:26 UTC): [{'text': 'Cant it use z1 extream as well it has 780 i think with ram as vram', 'type': 'text'}]  *(sent mid-turn)*
+- **User** (2026-12-15 06:12 UTC): continue the benchmark in side chat
+- **User** (2026-12-15 06:24 UTC): Another Claude session sent a message:
+<cross-session-message from="local_d86fccc6-65d4-4b29-8f75-ee4c210b6750" from-name="btw: Model context window benchmarks">
+Benchmark rechecks finished (side chat). Same settings as before: Ollama /api/chat, temperature 0, num_ctx 16384, thinking on, num_predict 16000, God's Eye's REASONING prompts + norm_answer.
 
-What is left from your report (E:\AI\Reports\RTX3090_Model_Report.pdf):
-1. The gemma4 thinking-on recheck (section 7b): you stopped after 2 of 6 puzzles. Run the remaining 4 with the same settings (thinking on, 16,000-token budget) and record right / no visible answer / time.
-2. GLM-4.7-Flash's one unanswered r …
+gemma4:26b-a4b-it-mtp-q4_K_M, thinking on, 16K budget: 3/6 right
+- train: no visible answer, hit 16,000 tokens (length), 77 s
+- divisible: 400 right, 6,017 tokens, 30 s
+- seats: 1 right, 11,798 tokens, 83 s
+- marbles: 8/15 right, 2,286 tokens, 11 …
+- **User** (2026-12-15 06:27 UTC): Yes, do it
 
-**Claude's latest message** (2026-12-15 06:24 UTC):
+**Claude's latest message** (2026-12-15 06:31 UTC):
 
-> I finished the two checks I'd cut short. The updated report is [RTX3090_Model_Report.pdf](Reports/RTX3090_Model_Report.pdf), and the results and King contexts have gone to the main God's Eye chat.
-> 
-> **`gemma4` with thinking on** (16,000-token budget): 3 of 6 reasoning puzzles right.
-> - **Right:** three answers, after 11–83 seconds.
-> - **No answer:** the other three used all 16,000 tokens thinking and stopped there.
-> - **Thinking off:** 6 of 6 right, in 2–26 seconds each.
-> 
-> So the advice in the report stands: run `gemma4` with thinking off.
-> 
-> **`glm-4.7-flash`** (the one puzzle it hadn't answered): with thinking on and the same budget, it thought for 4.6 minutes and still gave no answer. The report now says to keep its thinking off for short tasks.
-> 
-> **Updated in the PDF:**
-> - the recheck table (section 7b);
-> - the `gemma4` and GLM notes in the ranking and benchmark sections;
-> - the thinking advice in the recommended settings;
-> - the timing table.
-> 
-> **Main chat:** it now has every puzzle's result and your King values. It's already putting those values into God's Eye's code, so this chat didn't touch God's Eye. The GPU is free again.
+> The change is staged and the full test suite is running, about 10 minutes. I'll commit and push when it passes.
 
 ## 2. State right now
 
@@ -42,21 +27,15 @@ What is left from your report (E:\AI\Reports\RTX3090_Model_Report.pdf):
 - **Git** branch `main`. Uncommitted: 
 ```
  M HANDOVER.md
-M  backend/app/clusterpool.py
+M  backend/app/codeagent.py
+M  backend/app/qwen.py
 M  backend/app/routing.py
-M  backend/tests/test_clusterpool.py
-M  backend/tests/test_context_ladder.py
-A  backend/tests/test_worker_script.py
-M  cluster/GodsEye-Worker.bat
-M  cluster/README.md
-M  frontend/src/api.ts
-M  frontend/src/components/Chat.tsx
-M  frontend/src/components/ClusterPanel.tsx
-M  frontend/src/components/ModelManager.tsx
+A  backend/tests/test_think_policy.py
  m vendor/mesh2motion-app
 ```
 - **Last commits**
 ```
+d7c983a Worker shares every GPU, one-click multi-GPU, King = context measured on the 3090
 c7648cc Run one model across the GPU pool (llama-server --rpc), usable from chat
 9f9b078 Real model names, King = each model's best context, GPU pool across PCs
 6c0b102 Redesign Batch 3: Geometry workspace (optimise stage, presets, automatic preset, viewer looks, TRELLIS geometry-only) + auto-updated HANDOVER.md
@@ -64,7 +43,6 @@ bf30106 Redesign Batch 2: New Model workspace, per-workspace AI agent, simplifie
 c45ed0e Redesign Batch 1: audit of the 3D workflow and the Unity texture artefacts
 d72884b P3-SAM: Windows install (Sonata from config, numpy<2) and ranger trial - bun once, no eyes
 8c4d689 Pipeline docs: Hunyuan3D-Part research (licence, 9.5 GB, OOM on 95 GB GPUs, Windows, Test B fit)
-dc00d0e PartLLM: Windows install (sdpa patch) and ranger trial - not good enough for hair/eyes
 ```
 - **Newest pipeline projects** (name, where it stands, id):
   - chest geometry-only (Batch 3 test): Optimise mesh: Waiting for approval (`f7c0ce2b82964656`)

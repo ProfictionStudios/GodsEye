@@ -189,6 +189,29 @@ async def _round(client, payload):
                                 "tokens_per_s": round(ec / max(ed / 1e9, 1e-6), 1) if ed else None})
 
 
+async def stream(client, payload, cap: int | None = None):
+    """_round with a thinking cap: when the model has thought `cap` tokens without writing any answer (or calling a tool), the stream
+    is stopped and the same request is sent again with thinking off. Yields what _round yields, plus ('retry', tokens thought)."""
+    gen = _round(client, payload)
+    n, answered, cut = 0, False, False
+    try:
+        async for kind, val in gen:
+            if kind == "thinking":
+                n += 1                       # Ollama streams one token per chunk
+                if cap and not answered and n > cap:
+                    cut = True
+                    break
+            elif kind in ("token", "tool_calls"):
+                answered = True
+            yield kind, val
+    finally:
+        await gen.aclose()                   # closes the HTTP stream, so Ollama stops generating
+    if cut:
+        yield ("retry", n)
+        async for kv in _round(client, {**payload, "think": False}):
+            yield kv
+
+
 async def run_tool(name: str, args: dict, eff: dict, settings: dict, folder_id: str | None = None) -> tuple[str, dict]:
     """Execute one tool. Returns (text for the model, UI record)."""
     rec = {"name": name, "args": args}
@@ -244,8 +267,11 @@ async def run(cid: str, model: str, settings: dict, user_text: str, it: str, fol
     if ctx_note:
         yield {"type": "status", "text": ctx_note[0].upper() + ctx_note[1:]}
     ctx_report = None
+    think, think_cap, think_note = routing.think_for(model, bool(eff.get("think") or settings["show_thinking"]))   # measured per model
+    if think_note:
+        yield {"type": "status", "text": think_note}
     try:   # prompt compiler: project memory, pictures as real image inputs, exact token count, compaction when needed
-        msgs, ctx_report = await compiler.compile_chat(cid, model, opts["num_ctx"], sysmsg, bool(eff.get("think") or settings["show_thinking"]), tools)
+        msgs, ctx_report = await compiler.compile_chat(cid, model, opts["num_ctx"], sysmsg, think, tools)
         yield {"type": "context", "report": ctx_report}
         if ctx_report["compacted"]:
             yield {"type": "status", "text": f"Older messages were summarised into project memory to fit {opts['num_ctx']:,} tokens"}
@@ -255,12 +281,11 @@ async def run(cid: str, model: str, settings: dict, user_text: str, it: str, fol
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10)) as client:
             for rnd in range(eff["max_rounds"] + 1):
-                payload = {"model": model, "stream": True, "keep_alive": eff["keep_alive"], "think": bool(eff.get("think") or settings["show_thinking"]),
-                           "options": opts, "messages": msgs}
+                payload = {"model": model, "stream": True, "keep_alive": eff["keep_alive"], "think": think, "options": opts, "messages": msgs}
                 if tools and rnd < eff["max_rounds"]:
                     payload["tools"] = tools
                 calls, round_text = [], ""
-                async for kind, val in _round(client, payload):
+                async for kind, val in stream(client, payload, think_cap):
                     if kind == "token":
                         round_text += val
                         content += val
@@ -271,6 +296,8 @@ async def run(cid: str, model: str, settings: dict, user_text: str, it: str, fol
                         yield {"type": "thinking", "text": val}
                     elif kind == "tool_calls":
                         calls += val
+                    elif kind == "retry":
+                        yield {"type": "status", "text": routing.THINK_CAP_NOTE.format(model=model, n=val)}
                     elif kind == "done":
                         stats = val
                     elif kind == "error":
@@ -299,10 +326,11 @@ async def run(cid: str, model: str, settings: dict, user_text: str, it: str, fol
             for n in range(eff["verify"]):
                 yield {"type": "status", "text": "Checking the answer…" if n == 0 else "Improving it further…"}
                 vmsgs = msgs + [{"role": "assistant", "content": draft}, {"role": "user", "content": REVIEW}]
-                pay = {"model": model, "stream": True, "keep_alive": eff["keep_alive"], "think": True, "options": opts, "messages": vmsgs}
+                v_think, v_cap, _ = routing.think_for(model, True)
+                pay = {"model": model, "stream": True, "keep_alive": eff["keep_alive"], "think": v_think, "options": opts, "messages": vmsgs}
                 revised, last = "", n == eff["verify"] - 1
                 async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10)) as c2:
-                    async for kind, val in _round(c2, pay):
+                    async for kind, val in stream(c2, pay, v_cap):
                         if kind == "token":
                             revised += val
                             if last:
@@ -310,6 +338,8 @@ async def run(cid: str, model: str, settings: dict, user_text: str, it: str, fol
                         elif kind == "thinking":
                             thinking += val
                             yield {"type": "thinking", "text": val}
+                        elif kind == "retry":
+                            yield {"type": "status", "text": routing.THINK_CAP_NOTE.format(model=model, n=val)}
                         elif kind == "done":
                             stats = val
                         elif kind == "error":

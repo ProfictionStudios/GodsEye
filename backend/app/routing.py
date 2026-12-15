@@ -230,6 +230,28 @@ BEST_CTX = {
 # The user's "RTX 3090 Local AI Model Guide" (section 5, starting contexts): used for other tags of the same models, which were not
 # measured (a different quantisation needs a different amount of memory).
 GUIDE_FAMILY = {"qwen3.5": 32768, "gemma4": 65536, "qwen3.8": 32768, "qwen3-coder": 32768, "gpt-oss": 32768, "glm-4.7-flash": 32768}
+# Thinking per model, measured on this 3090 (report section 7b and the side-chat recheck of 15 Dec 2026, God's Eye's reasoning
+# puzzles, temperature 0). gemma4 with thinking on: 3 of 6 right, the other 3 thought for all 16,000 tokens and never answered;
+# thinking off: 6 of 6. GLM-4.7-Flash: 5 puzzles right within 6,000 thinking tokens, the 6th thought for 16,000 tokens (4.6 min)
+# without an answer.
+THINK_POLICY = {
+    "gemma4": ("off", None, "Thinking is off for gemma4: with it on, gemma4 often never gave an answer (measured on this PC)"),
+    "glm-4.7-flash": ("capped", 6000, None),
+}
+THINK_CAP_NOTE = "{model} thought for {n:,} tokens without answering: asking it again without thinking"
+
+
+def think_for(model: str, want: bool) -> tuple[bool, int | None, str]:
+    """(think, cap on thinking tokens before an answer starts or None, note for the user) for this model and the requested thinking."""
+    pol = THINK_POLICY.get((model or "").split(":")[0])
+    if not want or not pol:
+        return want, None, ""
+    mode, cap, note = pol
+    if mode == "off":
+        return False, None, note or ""
+    return True, cap, ""
+
+
 # Share of the best context for each Thinking level (Low, Medium, High, Extra, Max, Ultra, King). Few distinct values on purpose:
 # Demon AI reloads a model whenever its context changes, so neighbouring levels share a size.
 EFFORT_SHARE = [0.5, 0.5, 0.5, 0.75, 0.75, 0.75, 1.0]
