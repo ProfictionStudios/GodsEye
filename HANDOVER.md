@@ -1,41 +1,44 @@
 # God's Eye: handover
 
-Written automatically 2026-12-15 12:55 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
+Written automatically 2026-12-15 13:25 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
 
 ## 1. Latest requests and result
 
-- **User** (2026-12-15 06:27 UTC): Yes, do it
-- **User** (2026-12-15 07:15 UTC): i want the bench mark sesults as pdf  whare is it
-- **User** (2026-12-15 07:18 UTC): ok according to this each slider should show the name like low medium high and best on this model (king) then max will unlock full window and each model max is differ right auto limit that and also show howmuch is context their
-- **User** (2026-12-15 07:21 UTC): if  iuse multi gpu then it can go beyond 128 right the gpu space is high right then why 128 is max acording to gpu vram availabelity expand it or correct me if im wrong  *(sent mid-turn)*
+- **User** (2026-12-15 07:49 UTC): why same is their every ware it have to be different right and i want a highelighter which will say best settings for result like the blue market so i can usderstand this is best setting for this model
+- **User** (2026-12-15 07:49 UTC): [Image: source: C:\Users\akash\AppData\Local\Temp\claude\d279cdcff0a26baf\53d2fef7-e797-42d6-8215-543f8d006830\images\25.png]
+- **User** (2026-12-15 07:51 UTC): insted of medium autoswitch mest context for each models as well when i select the model  *(sent mid-turn)*
+- **User** (2026-12-15 07:55 UTC): the blue marker is best result of the model right ?
 
-**Claude's latest message** (2026-12-15 07:25 UTC):
+**Claude's latest message** (2026-12-15 07:55 UTC):
 
-> Everything is staged and the full test suite is running, about 9 minutes. I'll commit and push when it passes.
+> Yes. The blue marker shows the setting that should give the best answers from the selected model on your PC. It sits on **King** because King combines two things:
+> 
+> - **The largest context that stays fully on the GPU.** This was measured on your 3090 in the benchmark (for example 96K for qwen3.8, 80K for qwen3-coder), and each model still found the hidden note with its context 90% full.
+> - **The most careful answering.** It plans, answers, then checks and improves its answer twice.
+> 
+> Three things to know:
+> - **It's the best-quality setting, not the fastest.** The two review passes make replies roughly 2–3 times slower. For quick questions, Medium or High is faster.
+> - **Max isn't marked.** Max gives more context, but the part beyond King runs from system RAM, which makes replies much slower and doesn't make the model smarter. The report found the same: a bigger window lets a model see more, not think better.
+> - **The reasoning for King is partly design.** The benchmark measured which context fits and how good each model is. It didn't compare the slider levels against each other on answer quality, so "King answers better than Ultra" rests on King having more context and the strongest checking. If you'd like, I can run a short test of the same questions at Medium, High and King for one or two models.
+> 
+> The tests for this change are still running; I'll commit and push when they finish.
 
 ## 2. State right now
 
-- **Backend** http://127.0.0.1:8700 is up. Jobs: 0 running, 0 queued.
+- **Backend** is not reachable (stopped or restarting). Start it with `E:\GodsEye\Launch GodsEye.bat`.
 - **Git** branch `main`. Uncommitted: 
 ```
  M HANDOVER.md
-M  backend/app/clusterpool.py
-M  backend/app/codeagent.py
-M  backend/app/main.py
-M  backend/app/qwen.py
 M  backend/app/routing.py
-M  backend/tests/test_clusterpool.py
 M  backend/tests/test_context_ladder.py
-M  backend/tests/test_routing.py
 M  frontend/src/api.ts
 M  frontend/src/components/Chat.tsx
-M  frontend/src/components/ClusterPanel.tsx
 M  frontend/src/components/CodePage.tsx
-M  frontend/src/models.ts
  m vendor/mesh2motion-app
 ```
 - **Last commits**
 ```
+9fde1e1 Thinking slider: context on every level, King = best, new Max = full window; pool context up to the model maximum
 446dca6 Thinking per model: gemma4 off, GLM capped with a no-thinking retry
 d7c983a Worker shares every GPU, one-click multi-GPU, King = context measured on the 3090
 c7648cc Run one model across the GPU pool (llama-server --rpc), usable from chat
@@ -43,7 +46,6 @@ c7648cc Run one model across the GPU pool (llama-server --rpc), usable from chat
 6c0b102 Redesign Batch 3: Geometry workspace (optimise stage, presets, automatic preset, viewer looks, TRELLIS geometry-only) + auto-updated HANDOVER.md
 bf30106 Redesign Batch 2: New Model workspace, per-workspace AI agent, simplified 3D main screen
 c45ed0e Redesign Batch 1: audit of the 3D workflow and the Unity texture artefacts
-d72884b P3-SAM: Windows install (Sonata from config, numpy<2) and ranger trial - bun once, no eyes
 ```
 - **Newest pipeline projects** (name, where it stands, id):
   - chest geometry-only (Batch 3 test): Optimise mesh: Waiting for approval (`f7c0ce2b82964656`)

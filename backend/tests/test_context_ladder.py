@@ -55,8 +55,10 @@ def settings(monkeypatch):
 def test_king_is_the_context_measured_on_this_3090_and_lower_levels_share_it(settings):
     best, src = routing.best_ctx({"max_ctx": 262144}, "gemma4:26b-a4b-it-mtp-q4_K_M")
     assert best == 131072 and "measured" in src
-    assert routing.ladder(best, full=262144) == [65536, 65536, 65536, 98304, 98304, 98304, 131072, 262144]   # ... King, Max
-    assert routing.ladder(32768) == [16384, 16384, 16384, 24576, 24576, 24576, 32768, 32768]   # no full window known: Max = King
+    assert routing.ladder(best, full=262144) == [32768, 49152, 65536, 81920, 98304, 114688, 131072, 262144]   # even steps to King, Max
+    assert routing.ladder(32768) == [8192, 12288, 16384, 20480, 24576, 28672, 32768, 32768]   # no full window known: Max = King
+    lad = routing.ladder(81920, 32768, 262144)                                 # qwen3-coder in the Code tab
+    assert lad == [32768, 40960, 49152, 57344, 65536, 73728, 81920, 262144] and len(set(lad)) == 8
     assert routing.ladder(32768, 32768) == [32768] * 8          # the Code tab never goes below 32K
     kings = {n: routing.best_ctx({"max_ctx": 262144}, n)[0] for n in routing.BEST_CTX}
     assert kings == {"qwen3.8:27b": 98304, "gemma4:26b-a4b-it-mtp-q4_K_M": 131072, "qwen3-coder:30b": 81920, "glm-4.7-flash:latest": 98304,
@@ -99,7 +101,7 @@ def test_effort_ctx_and_num_ctx_for_do_not_apply_the_own_setting_twice(settings,
     monkeypatch.setattr(routing, "catalog", fake_catalog)
     monkeypatch.setattr(routing, "vram_budget", fake_budget)
     settings["model_ctx"] = {"qwen3.8:27b": 65536}
-    assert asyncio.run(routing.effort_ctx("qwen3.8:27b", 1))[0] == 32768      # Medium = half of your 64K
+    assert asyncio.run(routing.effort_ctx("qwen3.8:27b", 1))[0] == 24576      # Medium = one step above a quarter of your 64K
     assert asyncio.run(routing.effort_ctx("qwen3.8:27b", 6))[0] == 65536      # King = your 64K
     assert asyncio.run(routing.num_ctx_for("qwen3.8:27b", 32768, own=False))[0] == 32768
     assert asyncio.run(routing.num_ctx_for("qwen3.8:27b", 16384))[0] == 65536  # helpers still use the per-model setting
@@ -125,3 +127,22 @@ def test_max_keeps_the_full_window_by_using_system_ram(settings, monkeypatch):
     assert capped < 262144 and "stays on the GPU" in note                      # King and below: GPU only (RAM setting off)
     full, note = asyncio.run(routing.num_ctx_for("qwen3.8:27b", 262144, own=False, allow_ram=True))
     assert full == 262144 and "system RAM" in note                             # Max: the full window, the rest in RAM
+
+
+def test_models_without_thinking_never_get_think_true(monkeypatch):
+    monkeypatch.setitem(routing._caps, "llama3.2:latest", ["completion", "tools"])
+    think, cap, note = routing.think_for("llama3.2:latest", True)
+    assert think is False and "no thinking mode" in note           # Ollama refuses: "does not support thinking"
+    monkeypatch.setitem(routing._caps, "qwen3.8:27b", ["completion", "vision", "tools", "thinking"])
+    assert routing.think_for("qwen3.8:27b", True) == (True, None, "")
+
+
+def test_best_level_is_king_with_the_reason_for_each_model(settings):
+    coder = {"name": "qwen3-coder:30b", "caps": ["completion", "tools"], "max_ctx": 262144}
+    why = routing.recommend_why(coder, 81920, 262144, "measured on this 3090")
+    assert "King" in why and "80K" in why and "no thinking mode" in why and "system RAM" in why
+    gemma = {"name": "gemma4:26b-a4b-it-mtp-q4_K_M", "caps": ["completion", "tools", "thinking"], "max_ctx": 262144}
+    assert "Thinking stays off" in routing.recommend_why(gemma, 131072, 262144, "measured on this 3090")
+    gptoss = {"name": "gpt-oss:20b", "caps": ["completion", "tools", "thinking"], "max_ctx": 131072}
+    assert "Max adds nothing" in routing.recommend_why(gptoss, 131072, 131072, "measured on this 3090")
+    assert routing.KING_LEVEL == 6 and routing.MAX_LEVEL == 7

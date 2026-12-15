@@ -694,11 +694,12 @@ export default function CodePage() {
                   )}
                 </div>
                 {agent === "demon" && models.length > 0 && (
-                  <select className="field !w-auto max-w-[190px] !py-1 !pl-2.5 text-[12px]" value={model} onChange={(e) => setCmodel(e.target.value)} title="Demon model">
+                  <select className="field !w-auto max-w-[190px] !py-1 !pl-2.5 text-[12px]" value={model} onChange={(e) => { const m = e.target.value; setCmodel(m); const b = ctxTable[m]?.recommended; if (b != null) setEffort(b); }} title="Demon model (the Thinking level moves to its best)">
                     {models.map((m) => <option key={m} value={m}>{modelLabel(m)}{BEST_CODE[0] === m ? " (best for code)" : ""}</option>)}
                   </select>
                 )}
-                {agent === "demon" && <EffortMenu value={effort} onChange={setEffort} ctx={ctxTable[model]?.code_ladder} source={ctxTable[model]?.source} fullRam={ctxTable[model]?.full_ram_gb} />}
+                {agent === "demon" && <EffortMenu value={effort} onChange={setEffort} ctx={ctxTable[model]?.code_ladder} source={ctxTable[model]?.source} fullRam={ctxTable[model]?.full_ram_gb}
+                  best={ctxTable[model]?.recommended} bestWhy={ctxTable[model]?.recommended_why} />}
                 <select className="field !w-auto !py-1 !pl-2.5 text-[12px]" value={agent} onChange={(e) => setAgent(e.target.value)} title="Who works on the project">
                   <option value="demon">Demon (local)</option>{agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                 </select>

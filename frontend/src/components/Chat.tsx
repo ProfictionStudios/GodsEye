@@ -260,7 +260,8 @@ const MODE_HELP: Record<Mode, string> = {
 };
 
 // Context per Thinking level for every installed model (King = the model's best context on this GPU). Loaded once, shared.
-type CtxRow = { best: number; source: string; ladder: number[]; code_ladder: number[]; full?: number; full_ram_gb?: number | null };
+type CtxRow = { best: number; source: string; ladder: number[]; code_ladder: number[]; full?: number; full_ram_gb?: number | null;
+  recommended?: number; recommended_why?: string };
 let ctxCache: Promise<Record<string, CtxRow>> | null = null;
 export function useCtxTable() {
   const [t, setT] = useState<Record<string, CtxRow>>({});
@@ -271,7 +272,9 @@ export function useCtxTable() {
   return t;
 }
 
-export function EffortMenu({ value, onChange, ctx, source, fullRam }: { value: number; onChange: (v: number) => void; ctx?: number[]; source?: string; fullRam?: number | null }) {
+export function EffortMenu({ value, onChange, ctx, source, fullRam, best, bestWhy }: {
+  value: number; onChange: (v: number) => void; ctx?: number[]; source?: string; fullRam?: number | null; best?: number; bestWhy?: string;
+}) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const last = EFFORTS.length - 1;
@@ -297,12 +300,18 @@ export function EffortMenu({ value, onChange, ctx, source, fullRam }: { value: n
           <div className="flex justify-between text-[10px] text-faint">{EFFORTS.map((e, i) => (
             <button key={e.name} onClick={() => onChange(i)} title={hasCtx ? `${e.name}: ${kTok(ctx![i])} context` : e.name}
               className={`flex w-9 flex-col items-center leading-tight transition-colors ${i === value ? "font-medium text-gold" : "hover:text-mute"}`}>
+              <span className={`mb-0.5 h-1.5 w-1.5 rounded-full ${i === best ? "bg-sky-400 shadow-[0_0_6px_rgba(56,189,248,0.8)]" : "bg-transparent"}`} />
               <span>{e.short}</span>{hasCtx && <span className="tabular-nums text-[9.5px] opacity-80">{kTok(ctx![i])}</span>}</button>))}</div>
           <p key={"d" + value} className="fadeup mt-3 text-[12px] leading-snug text-mute">{EFFORTS[value].desc}</p>
           {hasCtx && <p className="mt-2 text-[11.5px] text-faint" title={source ? `King = this model's best context, from ${source}` : undefined}>
             Context: <span className="text-ink">{kTok(ctx![value])} tokens</span>
             {value === last ? (fullRam ? ` (this model's full window; about ${fullRam} GB of it runs from system RAM, slower)` : " (this model's full window; fits on the GPU)")
               : value === king ? " (this model's best: all on the GPU)" : ` · King ${kTok(ctx![king])} · Max ${kTok(ctx![last])}`}</p>}
+          {best != null && bestWhy && (
+            <div className="mt-2.5 flex gap-2 rounded-lg border border-sky-400/30 bg-sky-400/5 px-2.5 py-2 text-[11px] leading-snug text-mute">
+              <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-sky-400" />
+              <span><span className="text-sky-300">Best for this model: {EFFORTS[best]?.name}</span>{value === best ? " (selected)" : <> · <button className="text-sky-300 underline-offset-2 hover:underline" onClick={() => onChange(best)}>use it</button></>}. {bestWhy.replace(/^Best results for .+?: King\. /, "")}</span>
+            </div>)}
         </div>
       )}
     </div>
@@ -476,6 +485,17 @@ export default function ChatView() {
   const [mode, setMode] = useState<Mode>(ui0.mode ?? "auto");
   const [effort, setEffort] = useState(1);   // thinking effort, remembered per chat
   const changeEffort = (v: number) => { setEffort(v); if (activeId) api.setEffort(activeId, v).catch(() => {}); };
+  // A new chat starts on the chosen model's best level (the slider's blue marker), and picking another model moves there too.
+  // A saved chat keeps its own level; once you move the slider yourself, that choice stays until you pick another model.
+  const effortTouched = useRef(false);
+  const bestLevel = (m: string) => ctxTable[m]?.recommended;
+  const pickEffort = (v: number) => { effortTouched.current = true; changeEffort(v); };
+  const pickModel = (m: string) => { setModel(m); const b = bestLevel(m); if (b != null) { effortTouched.current = false; changeEffort(b); } };
+  useEffect(() => {
+    if (activeId || effortTouched.current) return;
+    const b = bestLevel(model);
+    if (b != null) setEffort(b);
+  }, [activeId, model, ctxTable]);
   const [atts, setAtts] = useState<Att[]>([]);
   const [aspect, setAspect] = useState<string>(ui0.aspect ?? "1:1");
   const [count, setCount] = useState<number>(ui0.count ?? 1);
@@ -502,13 +522,14 @@ export default function ChatView() {
   const busy = !!live;
 
   const load = useCallback(async (id: string) => {
-    try { const c = await api.conversation(id); setMessages(c.messages); setEffort(c.effort ?? 1); } catch { setMessages([]); }
+    try { const c = await api.conversation(id); setMessages(c.messages); setEffort(c.effort ?? bestLevel(model) ?? 1); } catch { setMessages([]); }
   }, []);
 
   useEffect(() => {
     if (skipLoad.current) { skipLoad.current = false; return; }
     setErr(null);
-    if (activeId) load(activeId); else { setMessages([]); setEffort(1); }
+    effortTouched.current = false;
+    if (activeId) load(activeId); else { setMessages([]); setEffort(bestLevel(model) ?? 1); }
   }, [activeId, load]);
   useEffect(() => { if (stick.current) scroller.current?.scrollTo({ top: scroller.current.scrollHeight }); }, [messages, live]);
   useEffect(() => {
@@ -719,8 +740,9 @@ export default function ChatView() {
               )}
               <div className="ml-auto flex items-center gap-2">
                 {uploading && <span className="text-[11px] text-faint">uploading…</span>}
-                {(mode === "auto" || mode === "chat") && <EffortMenu value={effort} onChange={changeEffort} ctx={ctxTable[model]?.ladder} source={ctxTable[model]?.source} fullRam={ctxTable[model]?.full_ram_gb} />}
-                <OptionsMenu models={models} model={model} setModel={setModel} agentList={agentList} target={target} pickTarget={pickTarget} agentCtx={agentCtx} setAgentCtx={setAgentCtx} />
+                {(mode === "auto" || mode === "chat") && <EffortMenu value={effort} onChange={pickEffort} ctx={ctxTable[model]?.ladder} source={ctxTable[model]?.source} fullRam={ctxTable[model]?.full_ram_gb}
+                  best={ctxTable[model]?.recommended} bestWhy={ctxTable[model]?.recommended_why} />}
+                <OptionsMenu models={models} model={model} setModel={pickModel} agentList={agentList} target={target} pickTarget={pickTarget} agentCtx={agentCtx} setAgentCtx={setAgentCtx} />
                 {busy ? (
                   <button className="flex h-9 w-9 items-center justify-center rounded-lg bg-ink text-bg transition-transform hover:scale-105" onClick={stop} title="Stop generating"><Square size={14} fill="currentColor" /></button>
                 ) : (

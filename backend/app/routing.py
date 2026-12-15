@@ -148,6 +148,7 @@ async def catalog() -> list[dict]:
             "kv_fixed_gb": round(kv_fixed_bytes(info, arch, kt) / 2**30, 3),
         }
         m["version"] = _version(m)
+        _caps[m["name"]] = list(m["caps"])
         p = loaded.get(t["name"])
         m["loaded"] = {"vram_gb": round(p.get("size_vram", 0) / 2**30, 2), "size_gb": round(p.get("size", 0) / 2**30, 2),
                        "context": p.get("context_length"), "expires": p.get("expires_at")} if p else None
@@ -241,8 +242,14 @@ THINK_POLICY = {
 THINK_CAP_NOTE = "{model} thought for {n:,} tokens without answering: asking it again without thinking"
 
 
+_caps: dict[str, list] = {}   # model -> capabilities, filled by catalog()
+
+
 def think_for(model: str, want: bool) -> tuple[bool, int | None, str]:
     """(think, cap on thinking tokens before an answer starts or None, note for the user) for this model and the requested thinking."""
+    caps = _caps.get(model)
+    if want and caps is not None and "thinking" not in caps:   # Ollama refuses think=true for these ("does not support thinking")
+        return False, None, f"{model} has no thinking mode: it answers directly"
     pol = THINK_POLICY.get((model or "").split(":")[0])
     if not want or not pol:
         return want, None, ""
@@ -252,11 +259,12 @@ def think_for(model: str, want: bool) -> tuple[bool, int | None, str]:
     return True, cap, ""
 
 
-# Share of the best context for each Thinking level (Low, Medium, High, Extra, Deep, Ultra, King). Few distinct values on purpose:
-# Demon AI reloads a model whenever its context changes, so neighbouring levels share a size. The last level, Max, is not a share:
-# it is the model's own full window (each model's maximum differs), and the part that does not fit the GPU runs from system RAM.
-EFFORT_SHARE = [0.5, 0.5, 0.5, 0.75, 0.75, 0.75, 1.0]
-MAX_LEVEL = len(EFFORT_SHARE)   # index of Max
+# Context for each Thinking level: Low ... King rise in even steps from a quarter of the model's best context to all of it (every
+# level different, as the user asked; changing level reloads the model in Demon AI, a few seconds). The last level, Max, is the
+# model's own full window (each model's maximum differs); the part that does not fit the GPU runs from system RAM.
+EFFORT_STEPS = 7               # Low, Medium, High, Extra, Deep, Ultra, King
+MAX_LEVEL = EFFORT_STEPS       # index of Max
+KING_LEVEL = EFFORT_STEPS - 1
 LADDER_FLOOR = 8192
 
 
@@ -281,9 +289,12 @@ def best_ctx(m: dict | None, name: str, settings: dict | None = None, card_gb: f
 
 
 def ladder(best: int, floor: int = LADDER_FLOOR, full: int | None = None) -> list[int]:
-    """Context for each Thinking level: Low ... King (= best), then Max (= the model's full window)."""
-    low = min(best, floor)
-    return [max(low, int(best * f) // 1024 * 1024) for f in EFFORT_SHARE] + [max(best, int(full or best))]
+    """Context for each Thinking level: Low ... King (= best) in even steps, then Max (= the model's full window).
+    floor: the lowest level never goes below it (8K for chat, 32K for the Code tab), unless the best context itself is smaller."""
+    low = min(best, max(floor, best // 4))
+    steps = [(low + (best - low) * i // (EFFORT_STEPS - 1)) // 1024 * 1024 for i in range(EFFORT_STEPS)]
+    steps[-1] = best
+    return steps + [max(best, int(full or best))]
 
 
 def _level(effort) -> int:
@@ -308,6 +319,31 @@ def is_full(effort) -> bool:
     return _level(effort) == MAX_LEVEL
 
 
+def _k(n: int) -> str:
+    return f"{round(n / 1024)}K"
+
+
+def recommend_why(m: dict, best: int, full: int, src: str) -> str:
+    """Why King gives this model its best results on this PC (the slider's marker)."""
+    name = m["name"]
+    why = [f"Best results for {name}: King. {_k(best)} of context that stays fully on the GPU"
+           + (" (measured here)" if src.startswith("measured") else " (from your guide; not measured here)")
+           + ", and the most careful answering: it plans, answers, then reviews its answer twice."]
+    think, cap, note = think_for(name, True)
+    if "thinking" not in (m.get("caps") or []):
+        why.append(f"{name} has no thinking mode, so it answers directly; the reviews still check the answer.")
+    elif not think:
+        why.append("Thinking stays off for this model: with it on it often never gave an answer (measured here).")
+    elif cap:
+        why.append(f"Its thinking is capped at {cap:,} tokens, then it answers without thinking.")
+    if full > best:
+        why.append(f"Max reaches its full {_k(full)}, but the part beyond {_k(best)} runs from system RAM, which is much slower.")
+    else:
+        why.append(f"{_k(best)} is already its full window, so Max adds nothing.")
+    why.append("Lower levels answer faster with less context and less checking.")
+    return " ".join(why)
+
+
 async def context_table() -> dict:
     """Best context and the per-level ladder for every installed model (the Thinking menu shows it)."""
     cat = await catalog()
@@ -320,7 +356,8 @@ async def context_table() -> dict:
         over = round(need_gb(m, full) - card, 1) if (m.get("kv_per_token") and card) else None   # GB of the full window beyond the GPU
         out[m["name"]] = {"best": best, "source": src, "ladder": ladder(best, full=full), "code_ladder": ladder(best, 32768, full),
                           "max_ctx": m.get("max_ctx"), "need_gb_at_best": round(need_gb(m, best), 2) if m.get("kv_per_token") else None,
-                          "full": full, "full_ram_gb": max(0.0, over) if over is not None else None}
+                          "full": full, "full_ram_gb": max(0.0, over) if over is not None else None,
+                          "recommended": KING_LEVEL, "recommended_why": recommend_why(m, best, full, src)}
     return {"levels": ["Low", "Medium", "High", "Extra", "Deep", "Ultra", "King", "Max"], "models": out}
 
 
