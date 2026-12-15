@@ -7,7 +7,7 @@
 - fit_ctx():   the longest context that keeps a model fully on the GPU, measured against free VRAM now.
 - make_room(): unloads other Demon models before a big one loads, so two large models never share the GPU.
 """
-import asyncio, math, os, re, time
+import asyncio, json, math, os, re, time
 from pathlib import Path
 import httpx
 from . import config as C, services
@@ -239,6 +239,10 @@ THINK_POLICY = {
     "gemma4": ("off", None, "Thinking is off for gemma4: with it on, gemma4 often never gave an answer (measured on this PC)"),
     "glm-4.7-flash": ("capped", 6000, None),
 }
+# Every other model that thinks: stopped after this many thinking tokens without an answer. Normal answers stay far below it
+# (qwen3.8's longest King answer in the level test: about 5,500 tokens per pass); without it, qwen3.5:4b at King (256K context)
+# once thought for 205,000 tokens (30+ minutes) on one puzzle and never answered.
+THINK_DEFAULT_CAP = 16000
 THINK_CAP_NOTE = "{model} thought for {n:,} tokens without answering: asking it again without thinking"
 
 
@@ -251,8 +255,10 @@ def think_for(model: str, want: bool) -> tuple[bool, int | None, str]:
     if want and caps is not None and "thinking" not in caps:   # Ollama refuses think=true for these ("does not support thinking")
         return False, None, f"{model} has no thinking mode: it answers directly"
     pol = THINK_POLICY.get((model or "").split(":")[0])
-    if not want or not pol:
-        return want, None, ""
+    if not want:
+        return False, None, ""
+    if not pol:
+        return True, THINK_DEFAULT_CAP, ""
     mode, cap, note = pol
     if mode == "off":
         return False, None, note or ""
@@ -323,12 +329,49 @@ def _k(n: int) -> str:
     return f"{round(n / 1024)}K"
 
 
+LEVEL_NAMES = ["Low", "Medium", "High", "Extra", "Deep", "Ultra", "King", "Max"]
+LEVEL_RESULTS = Path(__file__).with_name("level_results.json")   # written by E:\AI\Reports\level_test\make_report.py
+_lr = {"mtime": None, "data": {}}
+
+
+def level_results() -> dict:
+    """{model: {level: {"right", "n", "avg_s"}}} from the level test (cached; re-read when the file changes)."""
+    try:
+        mt = LEVEL_RESULTS.stat().st_mtime
+    except OSError:
+        return {}
+    if mt != _lr["mtime"]:
+        try:
+            raw = json.loads(LEVEL_RESULTS.read_text(encoding="utf-8")).get("models") or {}
+            _lr.update(mtime=mt, data={m: {int(k): v for k, v in lv.items()} for m, lv in raw.items()})
+        except (OSError, ValueError):
+            _lr.update(mtime=mt, data={})
+    return _lr["data"]
+
+
+def best_level(model: str) -> tuple[int, dict] | None:
+    """The measured best level for this model: most right answers; a tie goes to the lower, faster level. None = not measured."""
+    lv = level_results().get(model)
+    if not lv:
+        return None
+    lvl = max(lv, key=lambda k: (lv[k]["right"] / max(1, lv[k]["n"]), -k))
+    return lvl, lv
+
+
 def recommend_why(m: dict, best: int, full: int, src: str) -> str:
-    """Why King gives this model its best results on this PC (the slider's marker)."""
+    """Why the slider's dot sits where it does for this model."""
     name = m["name"]
-    why = [f"Best results for {name}: King. {_k(best)} of context that stays fully on the GPU"
-           + (" (measured here)" if src.startswith("measured") else " (from your guide; not measured here)")
-           + ", and the most careful answering: it plans, answers, then reviews its answer twice."]
+    measured = best_level(name)
+    if measured:
+        lvl, lv = measured
+        scores = ", ".join(f"{LEVEL_NAMES[k]} {v['right']}/{v['n']} in {v['avg_s']:g} s" for k, v in sorted(lv.items()))
+        why = [f"Measured on this PC with God's Eye's 6 reasoning and 6 coding questions: {scores} per answer."
+               + (" A tie goes to the faster level." if sum(1 for v in lv.values() if v["right"] == lv[lvl]["right"]) > 1 else "")
+               + " With 12 questions, one answer is within noise."]
+    else:
+        why = [f"Not measured yet: King by design. {_k(best)} of context that stays fully on the GPU"
+               + (" (measured here)" if src.startswith("measured") else " (from your guide)")
+               + ", and the most careful answering: it plans, answers, then reviews its answer twice."]
     think, cap, note = think_for(name, True)
     if "thinking" not in (m.get("caps") or []):
         why.append(f"{name} has no thinking mode, so it answers directly; the reviews still check the answer.")
@@ -337,10 +380,10 @@ def recommend_why(m: dict, best: int, full: int, src: str) -> str:
     elif cap:
         why.append(f"Its thinking is capped at {cap:,} tokens, then it answers without thinking.")
     if full > best:
-        why.append(f"Max reaches its full {_k(full)}, but the part beyond {_k(best)} runs from system RAM, which is much slower.")
+        why.append(f"King is its biggest context fully on the GPU ({_k(best)}); Max reaches its full {_k(full)}, but the rest runs "
+                   "from system RAM, which is much slower.")
     else:
-        why.append(f"{_k(best)} is already its full window, so Max adds nothing.")
-    why.append("Lower levels answer faster with less context and less checking.")
+        why.append(f"King ({_k(best)}) is already its full window, so Max adds nothing.")
     return " ".join(why)
 
 
@@ -357,7 +400,8 @@ async def context_table() -> dict:
         out[m["name"]] = {"best": best, "source": src, "ladder": ladder(best, full=full), "code_ladder": ladder(best, 32768, full),
                           "max_ctx": m.get("max_ctx"), "need_gb_at_best": round(need_gb(m, best), 2) if m.get("kv_per_token") else None,
                           "full": full, "full_ram_gb": max(0.0, over) if over is not None else None,
-                          "recommended": KING_LEVEL, "recommended_why": recommend_why(m, best, full, src)}
+                          "recommended": (best_level(m["name"]) or (KING_LEVEL,))[0], "recommended_measured": bool(best_level(m["name"])),
+                          "recommended_why": recommend_why(m, best, full, src)}
     return {"levels": ["Low", "Medium", "High", "Extra", "Deep", "Ultra", "King", "Max"], "models": out}
 
 

@@ -9,7 +9,7 @@ def test_policy_per_model():
     think, cap, note = routing.think_for("gemma4:26b-a4b-it-mtp-q4_K_M", True)
     assert think is False and cap is None and "gemma4" in note
     assert routing.think_for("glm-4.7-flash:latest", True) == (True, 6000, "")
-    assert routing.think_for("qwen3.8:27b", True) == (True, None, "")
+    assert routing.think_for("qwen3.8:27b", True) == (True, routing.THINK_DEFAULT_CAP, "")   # every thinker is capped
     assert routing.think_for("gemma4:26b-a4b-it-mtp-q4_K_M", False) == (False, None, "")   # nothing to say when thinking was not asked for
 
 

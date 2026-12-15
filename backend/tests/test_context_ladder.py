@@ -134,7 +134,7 @@ def test_models_without_thinking_never_get_think_true(monkeypatch):
     think, cap, note = routing.think_for("llama3.2:latest", True)
     assert think is False and "no thinking mode" in note           # Ollama refuses: "does not support thinking"
     monkeypatch.setitem(routing._caps, "qwen3.8:27b", ["completion", "vision", "tools", "thinking"])
-    assert routing.think_for("qwen3.8:27b", True) == (True, None, "")
+    assert routing.think_for("qwen3.8:27b", True) == (True, routing.THINK_DEFAULT_CAP, "")
 
 
 def test_best_level_is_king_with_the_reason_for_each_model(settings):
@@ -146,3 +146,20 @@ def test_best_level_is_king_with_the_reason_for_each_model(settings):
     gptoss = {"name": "gpt-oss:20b", "caps": ["completion", "tools", "thinking"], "max_ctx": 131072}
     assert "Max adds nothing" in routing.recommend_why(gptoss, 131072, 131072, "measured on this 3090")
     assert routing.KING_LEVEL == 6 and routing.MAX_LEVEL == 7
+
+
+def test_dot_goes_to_the_measured_best_level_and_ties_go_to_the_faster_one(tmp_path, monkeypatch):
+    import json as _json
+    f = tmp_path / "level_results.json"
+    f.write_text(_json.dumps({"models": {
+        "qwen3-coder:30b": {"1": {"right": 12, "n": 12, "avg_s": 5.5}, "2": {"right": 10, "n": 12, "avg_s": 5.9}, "6": {"right": 11, "n": 12, "avg_s": 11.7}},
+        "qwen3.8:27b": {"1": {"right": 10, "n": 12, "avg_s": 9.6}, "2": {"right": 11, "n": 12, "avg_s": 26.0}, "6": {"right": 11, "n": 12, "avg_s": 45.6}}}}))
+    monkeypatch.setattr(routing, "LEVEL_RESULTS", f)
+    routing._lr.update(mtime=None, data={})
+    assert routing.best_level("qwen3-coder:30b")[0] == 1          # Medium beat King for this model
+    assert routing.best_level("qwen3.8:27b")[0] == 2              # High ties King: the faster level wins
+    assert routing.best_level("gemma4:26b-a4b-it-mtp-q4_K_M") is None   # not measured: the dot stays on King
+    why = routing.recommend_why({"name": "qwen3.8:27b", "caps": ["completion", "tools", "thinking"]}, 98304, 262144, "measured")
+    assert "Medium 10/12" in why and "King 11/12" in why and "tie goes to the faster level" in why
+    gemma = routing.recommend_why({"name": "gemma4:26b-a4b-it-mtp-q4_K_M", "caps": ["completion", "tools", "thinking"]}, 131072, 262144, "measured")
+    assert gemma.startswith("Not measured yet: King by design")
