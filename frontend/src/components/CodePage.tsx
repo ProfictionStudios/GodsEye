@@ -698,7 +698,7 @@ export default function CodePage() {
                     {models.map((m) => <option key={m} value={m}>{modelLabel(m)}{BEST_CODE[0] === m ? " (best for code)" : ""}</option>)}
                   </select>
                 )}
-                {agent === "demon" && <EffortMenu value={effort} onChange={setEffort} ctx={ctxTable[model]?.code_ladder} source={ctxTable[model]?.source} />}
+                {agent === "demon" && <EffortMenu value={effort} onChange={setEffort} ctx={ctxTable[model]?.code_ladder} source={ctxTable[model]?.source} fullRam={ctxTable[model]?.full_ram_gb} />}
                 <select className="field !w-auto !py-1 !pl-2.5 text-[12px]" value={agent} onChange={(e) => setAgent(e.target.value)} title="Who works on the project">
                   <option value="demon">Demon (local)</option>{agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                 </select>

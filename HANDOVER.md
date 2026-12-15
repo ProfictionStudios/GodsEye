@@ -1,25 +1,17 @@
 # God's Eye: handover
 
-Written automatically 2026-12-15 12:01 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
+Written automatically 2026-12-15 12:55 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
 
 ## 1. Latest requests and result
 
-- **User** (2026-12-14 21:26 UTC): [{'text': 'Cant it use z1 extream as well it has 780 i think with ram as vram', 'type': 'text'}]  *(sent mid-turn)*
-- **User** (2026-12-15 06:12 UTC): continue the benchmark in side chat
-- **User** (2026-12-15 06:24 UTC): Another Claude session sent a message:
-<cross-session-message from="local_d86fccc6-65d4-4b29-8f75-ee4c210b6750" from-name="btw: Model context window benchmarks">
-Benchmark rechecks finished (side chat). Same settings as before: Ollama /api/chat, temperature 0, num_ctx 16384, thinking on, num_predict 16000, God's Eye's REASONING prompts + norm_answer.
-
-gemma4:26b-a4b-it-mtp-q4_K_M, thinking on, 16K budget: 3/6 right
-- train: no visible answer, hit 16,000 tokens (length), 77 s
-- divisible: 400 right, 6,017 tokens, 30 s
-- seats: 1 right, 11,798 tokens, 83 s
-- marbles: 8/15 right, 2,286 tokens, 11 …
 - **User** (2026-12-15 06:27 UTC): Yes, do it
+- **User** (2026-12-15 07:15 UTC): i want the bench mark sesults as pdf  whare is it
+- **User** (2026-12-15 07:18 UTC): ok according to this each slider should show the name like low medium high and best on this model (king) then max will unlock full window and each model max is differ right auto limit that and also show howmuch is context their
+- **User** (2026-12-15 07:21 UTC): if  iuse multi gpu then it can go beyond 128 right the gpu space is high right then why 128 is max acording to gpu vram availabelity expand it or correct me if im wrong  *(sent mid-turn)*
 
-**Claude's latest message** (2026-12-15 06:31 UTC):
+**Claude's latest message** (2026-12-15 07:25 UTC):
 
-> The change is staged and the full test suite is running, about 10 minutes. I'll commit and push when it passes.
+> Everything is staged and the full test suite is running, about 9 minutes. I'll commit and push when it passes.
 
 ## 2. State right now
 
@@ -27,14 +19,24 @@ gemma4:26b-a4b-it-mtp-q4_K_M, thinking on, 16K budget: 3/6 right
 - **Git** branch `main`. Uncommitted: 
 ```
  M HANDOVER.md
+M  backend/app/clusterpool.py
 M  backend/app/codeagent.py
+M  backend/app/main.py
 M  backend/app/qwen.py
 M  backend/app/routing.py
-A  backend/tests/test_think_policy.py
+M  backend/tests/test_clusterpool.py
+M  backend/tests/test_context_ladder.py
+M  backend/tests/test_routing.py
+M  frontend/src/api.ts
+M  frontend/src/components/Chat.tsx
+M  frontend/src/components/ClusterPanel.tsx
+M  frontend/src/components/CodePage.tsx
+M  frontend/src/models.ts
  m vendor/mesh2motion-app
 ```
 - **Last commits**
 ```
+446dca6 Thinking per model: gemma4 off, GLM capped with a no-thinking retry
 d7c983a Worker shares every GPU, one-click multi-GPU, King = context measured on the 3090
 c7648cc Run one model across the GPU pool (llama-server --rpc), usable from chat
 9f9b078 Real model names, King = each model's best context, GPU pool across PCs
@@ -42,7 +44,6 @@ c7648cc Run one model across the GPU pool (llama-server --rpc), usable from chat
 bf30106 Redesign Batch 2: New Model workspace, per-workspace AI agent, simplified 3D main screen
 c45ed0e Redesign Batch 1: audit of the 3D workflow and the Unity texture artefacts
 d72884b P3-SAM: Windows install (Sonata from config, numpy<2) and ranger trial - bun once, no eyes
-8c4d689 Pipeline docs: Hunyuan3D-Part research (licence, 9.5 GB, OOM on 95 GB GPUs, Windows, Test B fit)
 ```
 - **Newest pipeline projects** (name, where it stands, id):
   - chest geometry-only (Batch 3 test): Optimise mesh: Waiting for approval (`f7c0ce2b82964656`)

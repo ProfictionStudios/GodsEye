@@ -100,6 +100,30 @@ def test_use_multi_gpu_says_why_no_worker_is_ready(monkeypatch):
     assert r.status_code == 409 and "None answered" in r.json()["detail"]
 
 
+def test_pool_context_goes_up_to_the_model_maximum_when_the_vram_is_there():
+    from app import routing
+    st = {"workers": [
+        {"name": "FLOWX13", "online": True, "tag_ok": True, "devices": [
+            {"name": "NVIDIA GeForce RTX 3080 Laptop GPU", "total_mb": 16384, "free_mb": 15900},
+            {"name": "NVIDIA GeForce GTX 1650", "total_mb": 4096, "free_mb": 3900},
+            {"name": "AMD Radeon(TM) Graphics", "total_mb": 2048, "free_mb": 1900}]},
+        {"name": "ALLY", "online": True, "tag_ok": True, "devices": [
+            {"name": "AMD Radeon RX 6850M XT", "total_mb": 12272, "free_mb": 11900},
+            {"name": "AMD Radeon 780M Graphics", "total_mb": 8192, "free_mb": 7800}]},
+        {"name": "OLD", "online": True, "tag_ok": False, "devices": [{"name": "x", "total_mb": 8192, "free_mb": 8000}]}]}
+    room = clusterpool.pool_room(st, 21.5)
+    assert room["extra_devices"] == 5 and 55 < room["free_gb"] < 60          # a worker on another build is not counted
+    qwen = {"name": "qwen3.8:27b", "size_gb": 16.52, "kv_per_token": 34816, "kv_fixed_gb": 0, "max_ctx": 262144}
+    p = clusterpool.plan(qwen, 98304, room)
+    assert p["auto"] == 262144 and p["max_ctx"] == 262144                     # 3090 alone: 96K; with the pool: the full 256K
+    alone = clusterpool.plan(qwen, 98304, clusterpool.pool_room({"workers": []}, 21.5))
+    assert alone["auto"] == 98304 and not next(o for o in alone["options"] if o["ctx"] == 262144)["fits"]
+    gptoss = {"name": "gpt-oss:20b", "size_gb": 12.85, "kv_per_token": 13056, "kv_fixed_gb": 0.01, "max_ctx": 131072}
+    assert clusterpool.plan(gptoss, 131072, room)["auto"] == 131072           # its own maximum: more VRAM cannot add more
+    assert max(o["ctx"] for o in clusterpool.plan(gptoss, 131072, room)["options"]) == 131072
+    assert routing.need_gb(qwen, 262144) < room["free_gb"]
+
+
 def test_not_running_process_is_not_ours():
     assert clusterpool._ours(None) is False
     assert clusterpool._image_of(999999) is None

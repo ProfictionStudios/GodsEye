@@ -359,6 +359,49 @@ def stop() -> dict:
     return status()
 
 
+# ---------------------------------------------------------------- how much context fits the pool
+POOL_STEPS = [16384, 32768, 49152, 65536, 98304, 131072, 163840, 196608, 262144]
+DEVICE_MARGIN_GB = 0.8    # each worker GPU keeps room for its own compute buffers and its desktop
+PER_DEVICE_GB = 0.5       # extra buffers llama.cpp needs on every additional device
+
+
+def pool_room(status_now: dict, budget_gb: float) -> dict:
+    """Free VRAM the pool can give one model: this PC's budget (Demon AI models count as free: they are unloaded first) plus every
+    connected worker GPU's free memory (as it reported) minus a margin."""
+    devs = [{"pc": "this PC", "gb": round(max(0.0, budget_gb), 1)}]
+    for w in status_now["workers"]:
+        if w.get("online") and w.get("tag_ok"):
+            for d in w.get("devices", []):
+                devs.append({"pc": w["name"], "gpu": d["name"], "gb": round(max(0.0, d["free_mb"] / 1024 - DEVICE_MARGIN_GB), 1)})
+    return {"devices": devs, "free_gb": round(sum(d["gb"] for d in devs), 1), "extra_devices": len(devs) - 1}
+
+
+def plan(m: dict, best: int, room: dict) -> dict:
+    """Context sizes for this model on the pool, up to the model's own maximum (it cannot read further than it was trained for),
+    each with the VRAM it needs and whether it fits; auto = the largest that fits."""
+    full = int(m.get("max_ctx") or best)
+    sizes = sorted({c for c in POOL_STEPS if c <= full} | {best, full})
+    from . import routing
+    opts = []
+    for c in sizes:
+        need = routing.need_gb(m, c) + PER_DEVICE_GB * room["extra_devices"] if m.get("kv_per_token") else None
+        opts.append({"ctx": c, "need_gb": round(need, 1) if need is not None else None, "fits": need is not None and need <= room["free_gb"]})
+    fitting = [o["ctx"] for o in opts if o["fits"]]
+    return {"model": m["name"], "max_ctx": full, "best": best, "options": opts, "auto": max(fitting) if fitting else min(best, 8192),
+            **room}
+
+
+async def plan_for(model: str) -> dict:
+    import asyncio
+    from . import routing
+    m = next((x for x in await routing.catalog() if x["name"] == model), None)
+    if not m:
+        raise ValueError(f"{model} is not installed in Demon AI (Ollama)")
+    st = await asyncio.to_thread(cluster.status)
+    budget = (await routing.vram_budget()).get("budget_gb") or 0
+    return plan(m, routing.best_ctx(m, model)[0], pool_room(st, budget))
+
+
 # ---------------------------------------------------------------- API (added to cluster.router)
 class InstallIn(BaseModel):
     flavour: str
@@ -402,16 +445,28 @@ async def api_pool_start(b: StartIn):
         raise HTTPException(404, f"{b.model} is not installed in Demon AI (Ollama)")
     show = r.json()
     ctx = int(b.ctx or 0)
-    if not ctx:
-        m = next((x for x in await routing.catalog() if x["name"] == b.model), None)
-        ctx = routing.best_ctx(m, b.model)[0]
-    ctx = max(2048, min(ctx, 262144))
+    m = next((x for x in await routing.catalog() if x["name"] == b.model), None)
+    if not ctx:   # Auto: the largest context that fits the free VRAM of this PC + the connected workers, up to the model's maximum
+        try:
+            ctx = (await plan_for(b.model))["auto"] if b.use_workers else routing.best_ctx(m, b.model)[0]
+        except ValueError as e:
+            raise HTTPException(404, str(e))
+    ctx = max(2048, min(ctx, int((m or {}).get("max_ctx") or 262144)))   # never beyond what the model was trained for
     await jobs.gpu_prepare("llm")           # Davency's cache off the 3090 (no generation job is running, checked above)
     await services.ollama_unload_all()      # and every Demon AI model: llama-server needs the 3090's VRAM
     try:
         return await asyncio.to_thread(start, b.model, show, ctx, b.use_workers)
     except (ValueError, RuntimeError) as e:
         raise HTTPException(400, str(e))
+
+
+@cluster.router.get("/pool/plan")
+async def api_pool_plan(model: str):
+    """Context sizes this model can use on the pool now, each with the VRAM it needs and whether it fits; auto = the largest."""
+    try:
+        return await plan_for(model)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
 
 
 @cluster.router.post("/pool/use")

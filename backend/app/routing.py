@@ -252,9 +252,11 @@ def think_for(model: str, want: bool) -> tuple[bool, int | None, str]:
     return True, cap, ""
 
 
-# Share of the best context for each Thinking level (Low, Medium, High, Extra, Max, Ultra, King). Few distinct values on purpose:
-# Demon AI reloads a model whenever its context changes, so neighbouring levels share a size.
+# Share of the best context for each Thinking level (Low, Medium, High, Extra, Deep, Ultra, King). Few distinct values on purpose:
+# Demon AI reloads a model whenever its context changes, so neighbouring levels share a size. The last level, Max, is not a share:
+# it is the model's own full window (each model's maximum differs), and the part that does not fit the GPU runs from system RAM.
 EFFORT_SHARE = [0.5, 0.5, 0.5, 0.75, 0.75, 0.75, 1.0]
+MAX_LEVEL = len(EFFORT_SHARE)   # index of Max
 LADDER_FLOOR = 8192
 
 
@@ -278,15 +280,15 @@ def best_ctx(m: dict | None, name: str, settings: dict | None = None, card_gb: f
     return min(8192, cap), "8K default (model not in your guide)"
 
 
-def ladder(best: int, floor: int = LADDER_FLOOR) -> list[int]:
-    """Context for each Thinking level, from Low to King (= best)."""
+def ladder(best: int, floor: int = LADDER_FLOOR, full: int | None = None) -> list[int]:
+    """Context for each Thinking level: Low ... King (= best), then Max (= the model's full window)."""
     low = min(best, floor)
-    return [max(low, int(best * f) // 1024 * 1024) for f in EFFORT_SHARE]
+    return [max(low, int(best * f) // 1024 * 1024) for f in EFFORT_SHARE] + [max(best, int(full or best))]
 
 
 def _level(effort) -> int:
     try:
-        return max(0, min(len(EFFORT_SHARE) - 1, int(effort)))
+        return max(0, min(MAX_LEVEL, int(effort)))
     except (TypeError, ValueError):
         return 1
 
@@ -298,7 +300,12 @@ async def effort_ctx(model: str, effort, floor: int = LADDER_FLOOR) -> tuple[int
     except RoutingError:
         m = None
     best, src = best_ctx(m, model)
-    return ladder(best, floor)[_level(effort)], src
+    return ladder(best, floor, (m or {}).get("max_ctx"))[_level(effort)], src
+
+
+def is_full(effort) -> bool:
+    """Max: the whole window; it may use system RAM for what does not fit the GPU (whatever the RAM setting)."""
+    return _level(effort) == MAX_LEVEL
 
 
 async def context_table() -> dict:
@@ -309,9 +316,12 @@ async def context_table() -> dict:
     out = {}
     for m in cat:
         best, src = best_ctx(m, m["name"], card_gb=card)
-        out[m["name"]] = {"best": best, "source": src, "ladder": ladder(best), "code_ladder": ladder(best, 32768),
-                          "max_ctx": m.get("max_ctx"), "need_gb_at_best": round(need_gb(m, best), 2) if m.get("kv_per_token") else None}
-    return {"levels": ["Low", "Medium", "High", "Extra", "Max", "Ultra", "King"], "models": out}
+        full = int(m.get("max_ctx") or best)
+        over = round(need_gb(m, full) - card, 1) if (m.get("kv_per_token") and card) else None   # GB of the full window beyond the GPU
+        out[m["name"]] = {"best": best, "source": src, "ladder": ladder(best, full=full), "code_ladder": ladder(best, 32768, full),
+                          "max_ctx": m.get("max_ctx"), "need_gb_at_best": round(need_gb(m, best), 2) if m.get("kv_per_token") else None,
+                          "full": full, "full_ram_gb": max(0.0, over) if over is not None else None}
+    return {"levels": ["Low", "Medium", "High", "Extra", "Deep", "Ultra", "King", "Max"], "models": out}
 
 
 # ---------------------------------------------------------------- routing
@@ -322,9 +332,21 @@ def pinned(task: str) -> str:
     return (s.get("routing") or {}).get(task) or ""
 
 
-def _score(m: dict, fits: bool) -> float:
-    # newer generation first, then size; MoE models have far fewer active parameters, so they rank below dense ones of similar size
-    q = m["version"] * 10 + min(m["param_b"] or 0, 40) / 4 - (6 if m["moe"] else 0)
+# Automatic choice for the models measured on this 3090 (RTX3090_Model_Report.pdf, "Ranking" and "Best model per task", 15 Dec 2026).
+# Version numbers cannot be compared across model families (GLM "4.7" is not newer than Qwen "3.8"), so measured models follow the
+# report: overall qwen3.8 > gemma4 > qwen3-coder > gpt-oss > qwen3.5:4b > glm > llama3.2; for code qwen3-coder first (6/6 coding).
+RANK = {
+    "*": ["qwen3.8:27b", "gemma4:26b-a4b-it-mtp-q4_K_M", "qwen3-coder:30b", "gpt-oss:20b", "qwen3.5:4b", "glm-4.7-flash:latest", "llama3.2:latest"],
+    "code": ["qwen3-coder:30b", "qwen3.8:27b", "gpt-oss:20b", "gemma4:26b-a4b-it-mtp-q4_K_M", "qwen3.5:4b", "glm-4.7-flash:latest", "llama3.2:latest"],
+}
+
+
+def _score(m: dict, fits: bool, task: str = "*") -> float:
+    order = RANK.get(task) or RANK["*"]
+    if m["name"] in order:   # measured here: above every model that was not measured
+        q = 1000 - 10 * order.index(m["name"])
+    else:                    # not measured: newer generation first, then size; MoE models rank below dense ones of similar size
+        q = m["version"] * 10 + min(m["param_b"] or 0, 40) / 4 - (6 if m["moe"] else 0)
     return q + (0 if fits else -100)
 
 
@@ -361,9 +383,11 @@ async def pick(task: str, current: str | None = None, cat: list[dict] | None = N
     if budget is None:
         budget = (await vram_budget(cat)).get("budget_gb") or 0
     want = spec["ctx"] or int(C.get_settings().get("num_ctx") or 16384)
-    best = max(cands, key=lambda m: _score(m, need_gb(m, want) <= budget))
+    best = max(cands, key=lambda m: _score(m, need_gb(m, want) <= budget, task))
     fits = need_gb(best, want) <= budget
-    why = f"Automatic: best installed model for this task{'' if fits else ' (does not fully fit on the GPU right now, part runs on the CPU)'}"
+    ranked = best["name"] in (RANK.get(task) or RANK["*"])
+    why = (f"Automatic: {'best for this task in the benchmark measured on this PC' if ranked else 'best installed model for this task'}"
+           f"{'' if fits else ' (does not fully fit on the GPU right now, part runs on the CPU)'}")
     return {"model": best["name"], "why": why, "auto": True}
 
 
@@ -383,7 +407,7 @@ async def table() -> dict:
         m["fit_ctx"] = fit_ctx(m, budget)
         m["ctx_setting"] = int(per_ctx.get(m["name"]) or 0)
         m["best_ctx"], m["best_source"] = best_ctx(m, m["name"], {}, card)   # the guide's value (what Automatic means)
-        m["ladder"] = ladder(best_ctx(m, m["name"], s, card)[0])
+        m["ladder"] = ladder(best_ctx(m, m["name"], s, card)[0], full=m.get("max_ctx"))
     rows = []
     for t, spec in TASKS.items():
         row = {"task": t, "name": spec["name"], "desc": spec["desc"], "needs": spec["needs"], "pinned": pinned(t),
@@ -424,9 +448,10 @@ def max_ctx_with_ram(m: dict, budget_gb: float, ram_free_gb: float) -> int:
     return min(n, int(m["max_ctx"] or n))
 
 
-async def num_ctx_for(model: str, requested: int, own: bool = True) -> tuple[int, str]:
+async def num_ctx_for(model: str, requested: int, own: bool = True, allow_ram: bool = False) -> tuple[int, str]:
     """Context to request for a model: the per-model setting (if any, and own=True) or the request, never above the model's own
     maximum. own=False: the request already comes from the Thinking ladder (which starts from the per-model setting).
+    allow_ram=True (the Max level): keep the window even when it does not fit the GPU, as with "Use RAM when the GPU is full".
     GPU only (default): capped so model + KV cache stay on the GPU. With "Use RAM when the GPU is full" (ram_context) or Combined mode:
     the full context is kept and Demon AI (Ollama) places the part that does not fit in VRAM in system RAM, as long as free RAM
     (minus a reserve for Windows, Davency and Blender) can take it. Returns (num_ctx, note)."""
@@ -447,7 +472,7 @@ async def num_ctx_for(model: str, requested: int, own: bool = True) -> tuple[int
         budget = (await vram_budget(cat)).get("budget_gb") or 0   # already counts VRAM held by Demon models as available
     except Exception:
         return want, note
-    if s.get("combined") or s.get("ram_context"):
+    if s.get("combined") or s.get("ram_context") or allow_ram:
         from . import sysmon
         r = sysmon.ram()
         ram_free = float(r.get("total_gb", 0)) - float(r.get("used_gb", 0))

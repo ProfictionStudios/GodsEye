@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Download, ExternalLink, Loader2, Network, Play, Plus, Square, X } from "lucide-react";
-import { cluster, type ClusterStatus, type LlamaInfo, type PoolStatus } from "../api";
+import { cluster, type ClusterStatus, type LlamaInfo, type PoolPlan, type PoolStatus } from "../api";
 import { useApp } from "../store";
 import { kTok } from "../models";
 import { useCtxTable } from "./Chat";
@@ -88,6 +88,8 @@ function PoolModel({ workers }: { workers: number }) {
   const [ctx, setCtx] = useState(0);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [plan, setPlan] = useState<PoolPlan | null>(null);
+  useEffect(() => { if (model) cluster.poolPlan(model).then(setPlan).catch(() => setPlan(null)); }, [model, workers]);   // re-planned when workers change
   const installing = info?.install.status === "downloading" || info?.install.status === "extracting";
   const loading = pool?.status === "loading" && pool.running;
 
@@ -112,7 +114,6 @@ function PoolModel({ workers }: { workers: number }) {
 
   const act = async (f: () => Promise<any>) => { setBusy(true); setErr(null); try { await f(); } catch (e: any) { setErr(e.message); } finally { setBusy(false); } };
   const best = ctxTable[model]?.best;
-  const choices = [best, 16384, 32768, 65536, 131072].filter((c, i, a): c is number => !!c && a.indexOf(c) === i).sort((x, y) => x - y);
   const mb = (n: number) => `${(n / 1024).toFixed(1)} GB`;
 
   if (!info) return null;
@@ -151,13 +152,16 @@ function PoolModel({ workers }: { workers: number }) {
         <>
           <div className="flex gap-1.5">
             <select className="field !py-1 text-[11.5px]" value={model} onChange={(e) => { setModel(e.target.value); setCtx(0); }}>{models.map((m) => <option key={m} value={m}>{m}</option>)}</select>
-            <select className="field !w-auto !py-1 text-[11.5px]" value={ctx || best || 32768} onChange={(e) => setCtx(+e.target.value)} title="Context length (best = the Thinking slider's King for this model)">
-              {choices.map((c) => <option key={c} value={c}>{kTok(c)}{c === best ? " (best)" : ""}</option>)}</select>
+            <select className="field !w-auto !py-1 text-[11.5px]" value={ctx} onChange={(e) => setCtx(+e.target.value)}
+              title={`Up to ${plan ? kTok(plan.max_ctx) : "the model's"} maximum (what the model was trained for). Free VRAM in the pool now: ${plan?.free_gb ?? "?"} GB`}>
+              <option value={0}>Auto{plan ? ` · ${kTok(plan.auto)}` : ""}</option>
+              {(plan?.options ?? []).map((o) => <option key={o.ctx} value={o.ctx} disabled={!o.fits}>{kTok(o.ctx)}{o.need_gb != null ? ` · ${o.need_gb} GB` : ""}{o.ctx === plan!.max_ctx ? " (model max)" : o.ctx === best ? " (best here)" : ""}{o.fits ? "" : " · too big"}</option>)}</select>
           </div>
-          <button className="btn btn-gold !py-1 text-xs" disabled={busy || !model} onClick={() => act(async () => setPool(await cluster.poolUse(model, ctx || best)))}
+          <button className="btn btn-gold !py-1 text-xs" disabled={busy || !model} onClick={() => act(async () => setPool(await cluster.poolUse(model, ctx || undefined)))}
             title="Finds the worker PCs on your network now, unloads the Demon AI models from this PC's GPU, then loads this model across this PC and every worker. The chat then answers with it until you press Stop.">
             {busy ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />} Use multi-GPU (Wi-Fi)</button>
-          <div className="text-[11px] text-faint">{workers ? `${workers} worker PC${workers > 1 ? "s" : ""} connected now; ` : ""}it looks for worker PCs again when you press it.</div>
+          {plan && <div className="text-[11px] text-faint">Free VRAM {plan.free_gb} GB ({plan.devices.map((d) => `${d.pc === "this PC" ? "this PC" : d.gpu?.replace(/^NVIDIA GeForce |^AMD Radeon /, "")} ${d.gb}`).join(" + ")}) · {model} goes up to {kTok(plan.max_ctx)}: {plan.auto >= plan.max_ctx ? "all of it fits" : `${kTok(plan.auto)} fits now`}</div>}
+          <div className="text-[11px] text-faint">{workers ? `${workers} worker PC${workers > 1 ? "s" : ""} connected now; ` : ""}it looks for worker PCs again when you press it, and Auto then uses their VRAM too.</div>
         </>
       )}
       {err && <div className="text-[11px] text-warn">{err}</div>}

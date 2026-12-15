@@ -96,7 +96,7 @@ export const api = {
   status: () => j<Status>("/api/status"),
   systemLive: () => j<LiveSystem>("/api/system/live"),
   modelsRouting: () => j<RoutingTable>("/api/models/routing"),
-  modelsContext: () => j<{ levels: string[]; models: Record<string, { best: number; source: string; ladder: number[]; code_ladder: number[]; max_ctx?: number }> }>("/api/models/context"),
+  modelsContext: () => j<{ levels: string[]; models: Record<string, { best: number; source: string; ladder: number[]; code_ladder: number[]; max_ctx?: number; full?: number; full_ram_gb?: number | null }> }>("/api/models/context"),
   ollamaLoad: (model: string, num_ctx?: number) => post<any>("/api/ollama/load", { model, num_ctx }),
   ollamaUnload: (model: string) => post<any>("/api/ollama/unload", { model }),
   comfyDeep: () => j<Service>("/api/services/comfyui"),
@@ -332,8 +332,13 @@ export const cluster = {
   pool: () => j<PoolStatus>("/api/cluster/pool"),
   poolStart: (model: string, ctx?: number) => post<PoolStatus>("/api/cluster/pool/start", { model, ctx }),
   poolUse: (model: string, ctx?: number) => post<PoolStatus>("/api/cluster/pool/use", { model, ctx }),
+  poolPlan: (model: string) => j<PoolPlan>(`/api/cluster/pool/plan?model=${encodeURIComponent(model)}`),
   poolStop: () => post<PoolStatus>("/api/cluster/pool/stop"),
 };
+export interface PoolPlan {
+  model: string; max_ctx: number; best: number; auto: number; free_gb: number; extra_devices: number;
+  options: { ctx: number; need_gb: number | null; fits: boolean }[]; devices: { pc: string; gpu?: string; gb: number }[];
+}
 export interface LlamaInfo {
   tag: string; installed: string[]; suggested: string[]; options: { flavour: string; label: string; mb: number; installed: boolean }[];
   install: { status: string; flavour: string | null; done_mb: number; total_mb: number; file: string; error: string | null };

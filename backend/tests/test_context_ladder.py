@@ -55,9 +55,9 @@ def settings(monkeypatch):
 def test_king_is_the_context_measured_on_this_3090_and_lower_levels_share_it(settings):
     best, src = routing.best_ctx({"max_ctx": 262144}, "gemma4:26b-a4b-it-mtp-q4_K_M")
     assert best == 131072 and "measured" in src
-    assert routing.ladder(best) == [65536, 65536, 65536, 98304, 98304, 98304, 131072]
-    assert routing.ladder(32768) == [16384, 16384, 16384, 24576, 24576, 24576, 32768]
-    assert routing.ladder(32768, 32768) == [32768] * 7          # the Code tab never goes below 32K
+    assert routing.ladder(best, full=262144) == [65536, 65536, 65536, 98304, 98304, 98304, 131072, 262144]   # ... King, Max
+    assert routing.ladder(32768) == [16384, 16384, 16384, 24576, 24576, 24576, 32768, 32768]   # no full window known: Max = King
+    assert routing.ladder(32768, 32768) == [32768] * 8          # the Code tab never goes below 32K
     kings = {n: routing.best_ctx({"max_ctx": 262144}, n)[0] for n in routing.BEST_CTX}
     assert kings == {"qwen3.8:27b": 98304, "gemma4:26b-a4b-it-mtp-q4_K_M": 131072, "qwen3-coder:30b": 81920, "glm-4.7-flash:latest": 98304,
                      "gpt-oss:20b": 131072, "qwen3.5:4b": 262144, "llama3.2:latest": 131072}
@@ -103,3 +103,25 @@ def test_effort_ctx_and_num_ctx_for_do_not_apply_the_own_setting_twice(settings,
     assert asyncio.run(routing.effort_ctx("qwen3.8:27b", 6))[0] == 65536      # King = your 64K
     assert asyncio.run(routing.num_ctx_for("qwen3.8:27b", 32768, own=False))[0] == 32768
     assert asyncio.run(routing.num_ctx_for("qwen3.8:27b", 16384))[0] == 65536  # helpers still use the per-model setting
+    assert asyncio.run(routing.effort_ctx("qwen3.8:27b", 7))[0] == 262144     # Max = the model's full window
+    assert routing.is_full(7) and not routing.is_full(6)
+
+
+def test_max_keeps_the_full_window_by_using_system_ram(settings, monkeypatch):
+    from app import sysmon
+    cat = [{"name": "qwen3.8:27b", "size_gb": 16.52, "kv_per_token": 34816, "kv_fixed_gb": 0, "max_ctx": 262144}]
+
+    async def fake_catalog():
+        return cat
+
+    async def fake_budget(c=None):
+        return {"available": True, "budget_gb": 21.5}
+
+    monkeypatch.setattr(routing, "catalog", fake_catalog)
+    monkeypatch.setattr(routing, "vram_budget", fake_budget)
+    monkeypatch.setattr(sysmon, "ram", lambda: {"total_gb": 64, "used_gb": 24})
+    settings.update(ram_context=False, combined=False)
+    capped, note = asyncio.run(routing.num_ctx_for("qwen3.8:27b", 262144, own=False))
+    assert capped < 262144 and "stays on the GPU" in note                      # King and below: GPU only (RAM setting off)
+    full, note = asyncio.run(routing.num_ctx_for("qwen3.8:27b", 262144, own=False, allow_ram=True))
+    assert full == 262144 and "system RAM" in note                             # Max: the full window, the rest in RAM

@@ -28,14 +28,17 @@ EFFORTS = [
      "hint": "Think the problem through carefully before you answer."},
     {"id": "extra", "name": "Extra", "think": True, "verify": 0, "rounds": 1, "ctx": 16384, "temp": None,
      "hint": "Think carefully, consider more than one approach, and double-check your reasoning and any numbers before you answer."},
-    {"id": "max", "name": "Max", "think": True, "verify": 1, "rounds": 2, "ctx": 32768, "temp": None,
+    {"id": "deep", "name": "Deep", "think": True, "verify": 1, "rounds": 2, "ctx": 32768, "temp": None,
      "hint": "Work methodically: break the problem down, check edge cases and assumptions, and make the answer complete and correct."},
     {"id": "ultra", "name": "Ultra", "think": True, "verify": 2, "rounds": 3, "ctx": 32768, "temp": 0.4,
      "hint": "Be exhaustive and rigorous. Consider alternatives, test your answer against edge cases, and prefer correctness over speed."},
-    {"id": "king", "name": "Code King", "think": True, "verify": 2, "rounds": 3, "ctx": 32768, "temp": 0.2,
-     "hint": ("You are a senior software engineer. Plan briefly, then write complete, working, well-structured code that handles edge cases and errors, "
-              "uses correct imports and APIs, and say how to run or test it. Prefer correct and maintainable over clever.")},
+    {"id": "king", "name": "King", "think": True, "verify": 2, "rounds": 3, "ctx": 32768, "temp": 0.2,   # the model's best context (measured)
+     "hint": ("Plan briefly, then give a complete, correct, well-structured answer. For code: handle edge cases and errors, use correct imports "
+              "and APIs, and say how to run or test it. Prefer correct and maintainable over clever.")},
+    {"id": "max", "name": "Max", "think": True, "verify": 2, "rounds": 3, "ctx": 32768, "temp": 0.4,     # the model's FULL window (routing)
+     "hint": "Be exhaustive and rigorous. Use everything in the conversation, consider alternatives, and test your answer against edge cases."},
 ]
+MAX_LEVEL = len(EFFORTS) - 1   # Max: the whole context window the model supports
 
 
 def effort_cfg(level) -> dict:
@@ -263,7 +266,8 @@ async def run(cid: str, model: str, settings: dict, user_text: str, it: str, fol
     else:        # the Thinking level's share of this model's best context (King = the best, from the user's 3090 guide or own setting)
         opts["num_ctx"], _ = await routing.effort_ctx(model, effort)
     await routing.make_room(model)   # one big Demon model on the GPU at a time
-    opts["num_ctx"], ctx_note = await routing.num_ctx_for(model, opts["num_ctx"], own=False)   # capped to what stays on the GPU
+    opts["num_ctx"], ctx_note = await routing.num_ctx_for(model, opts["num_ctx"], own=False,   # capped to what stays on the GPU,
+                                                          allow_ram=not preset and routing.is_full(effort))   # except Max
     if ctx_note:
         yield {"type": "status", "text": ctx_note[0].upper() + ctx_note[1:]}
     ctx_report = None

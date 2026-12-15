@@ -71,3 +71,13 @@ def test_chat_pin_is_the_default_model_setting(settings):
     cat = [model("small:9b", ["completion"], size=6.1), model("new:27b", ["completion"])]
     r = pick("chat", cat)
     assert r["model"] == "small:9b" and not r["auto"]
+
+
+def test_measured_models_follow_the_benchmark_not_version_numbers(settings):
+    glm = {**model("glm-4.7-flash:latest", ["completion", "tools"], size=17.7, kv=28800, version=4.7, params=29.9, moe=True)}
+    qwen = model("qwen3.8:27b", ["completion", "tools", "vision"], size=16.5, kv=34816, version=3.8, params=27.3)
+    coder = model("qwen3-coder:30b", ["completion", "tools"], size=17.3, kv=52224, version=3, params=30.5, moe=True)
+    cat = [glm, qwen, coder]
+    assert pick("chat", cat)["model"] == "qwen3.8:27b"        # GLM's "4.7" no longer beats Qwen's "3.8"
+    assert pick("code", cat)["model"] == "qwen3-coder:30b"    # the only model with 6/6 coding
+    assert "benchmark" in pick("chat", cat)["why"]

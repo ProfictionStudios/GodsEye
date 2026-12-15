@@ -425,7 +425,7 @@ def rename_conversation(cid: str, b: Rename):
     if b.title is not None:
         db.update_conversation(cid, title=b.title[:120])
     if b.effort is not None:
-        db.update_conversation(cid, effort=max(0, min(6, b.effort)))
+        db.update_conversation(cid, effort=max(0, min(7, b.effort)))
     if b.folder_id is not None:
         if b.folder_id and not db.get_folder(b.folder_id):
             raise HTTPException(404, "folder not found")
@@ -1729,7 +1729,7 @@ def model3d_textures(name: str):
 class ChatReq(BaseModel):
     conversation_id: str | None = None
     folder_id: str | None = None   # folder to create a new conversation in
-    effort: int | None = None      # thinking effort 0-6 (Low .. Code King); remembered per chat
+    effort: int | None = None      # thinking effort 0-7 (Low .. King, Max = full window); remembered per chat
     message: str = ""
     model: str | None = None
     mode: str = "auto"  # auto | chat | image | video | 3d
@@ -1887,7 +1887,7 @@ async def chat_stream(req: ChatReq, request: Request):
             return
         user_msg = db.add_message(cid, "user", text, {"attachments": atts, "mode": req.mode})
     if req.effort is not None:
-        db.update_conversation(cid, effort=max(0, min(6, req.effort)))
+        db.update_conversation(cid, effort=max(0, min(7, req.effort)))
     conv = db.get_conversation(cid)
     if conv["title"] == "New chat" and text:
         db.update_conversation(cid, title=re.sub(r"\s+", " ", text)[:48])
@@ -2655,7 +2655,7 @@ async def code_context(b: ContextIn):
     mx = None
     if b.model:   # the same length the Code turn will use: the Thinking level's share of this model's best context, capped to the GPU
         mx, _ = await routing.effort_ctx(b.model, b.effort, floor=32768)
-        mx, _ = await routing.num_ctx_for(b.model, mx, own=False)
+        mx, _ = await routing.num_ctx_for(b.model, mx, own=False, allow_ram=routing.is_full(b.effort))
     return await asyncio.to_thread(codeagent.breakdown, r, b.history, b.summary, b.prompt, b.edit, b.effort, net, b.mcp, b.cmds, mx)
 
 
@@ -2908,7 +2908,7 @@ class CodeChat(BaseModel):
     files: list[str] = []           # files the user pointed at
     history: list[dict] = []        # earlier turns [{role, content}]
     model: str | None = None        # local Demon model to use
-    effort: int | None = 1          # Thinking level 0-6 (same scale as the chat)
+    effort: int | None = 1          # Thinking level 0-7 (same scale as the chat)
     web: bool | None = None         # Web for this project (None = the global Internet setting)
     summary: str | None = None      # compacted summary of the earlier conversation
     md_auto: bool = True            # keep DEMON.md updated after every change (creates it on the first change)

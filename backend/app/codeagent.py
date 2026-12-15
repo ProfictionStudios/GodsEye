@@ -889,7 +889,7 @@ REVIEW = ("Before finishing, review your own changes critically. The request was
           "Check: does this fully do what was asked? Any bug, wrong logic, typo, syntax error, missing import, or another place that uses this code and now needs "
           "updating? Any change that was not asked for? If you find a problem, fix it now with the tools. If everything is correct, reply with the final answer "
           "for the user: what you changed and why, with file paths.")
-REVIEWS = {0: 0, 1: 1, 2: 1, 3: 1, 4: 1, 5: 2, 6: 2}
+REVIEWS = {0: 0, 1: 1, 2: 1, 3: 1, 4: 1, 5: 2, 6: 2, 7: 2}
 
 
 async def run(root: Path, prompt: str, history: list[dict], files: list[str], edit: bool, model: str | None = None, effort: int | None = 1,
@@ -932,7 +932,7 @@ async def run(root: Path, prompt: str, history: list[dict], files: list[str], ed
     S = setup(root, edit, effort, net, summary, mcp_schemas, cmds, studio_on)
     ec, unity, tools, ctx_max = S["ec"], S["unity"], S["tools"], S["ctx_max"]
     ctx_max, _ = await routing.effort_ctx(model, effort, floor=32768)   # Thinking level's share of the model's best context, at least 32K
-    ctx_max, ctx_note = await routing.num_ctx_for(model, ctx_max, own=False)   # stays on the GPU
+    ctx_max, ctx_note = await routing.num_ctx_for(model, ctx_max, own=False, allow_ram=routing.is_full(effort))   # GPU only, except Max
     if ctx_note:
         yield {"type": "tool", "name": "model", "summary": ctx_note, "path": None}
     rm = S["repomap"]

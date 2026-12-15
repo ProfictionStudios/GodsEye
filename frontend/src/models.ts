@@ -2,13 +2,16 @@
 export const modelLabel = (id?: string) => id || "Demon";
 export const kTok = (n: number) => (n >= 1024 ? `${Math.round(n / 1024)}K` : String(n));
 
-export const EFFORTS: { name: string; desc: string }[] = [
-  { name: "Low", desc: "Quick, direct answers. Fastest." },
-  { name: "Medium", desc: "Balanced. Good for everyday questions." },
-  { name: "High", desc: "Thinks it through before answering." },
-  { name: "Extra", desc: "Thinks longer and double-checks its reasoning." },
-  { name: "Max", desc: "Deep thinking, then reviews its own answer once." },
-  { name: "Ultra", desc: "Exhaustive: thinks deeply and improves its answer twice." },
-  { name: "Code King", desc: "Built for code: plans, writes, then reviews it twice for bugs. Slowest." },
+// The Thinking slider. Each level sets how hard Demon thinks AND how much context it gets: Low-High use half of the model's best
+// context, Extra-Ultra three quarters, King the best (measured on this PC, all on the GPU), Max the model's full window.
+export const EFFORTS: { name: string; short: string; desc: string }[] = [
+  { name: "Low", short: "Low", desc: "Quick, direct answers. Fastest." },
+  { name: "Medium", short: "Med", desc: "Balanced. Good for everyday questions." },
+  { name: "High", short: "High", desc: "Thinks it through before answering." },
+  { name: "Extra", short: "Extra", desc: "Thinks longer and double-checks its reasoning." },
+  { name: "Deep", short: "Deep", desc: "Deep thinking, then reviews its own answer once." },
+  { name: "Ultra", short: "Ultra", desc: "Exhaustive: thinks deeply and improves its answer twice." },
+  { name: "King", short: "King", desc: "This model's best context on your PC (measured, stays fully on the GPU). Plans, answers, then reviews it twice." },
+  { name: "Max", short: "Max", desc: "Unlocks the model's full context window. What does not fit the GPU runs from system RAM, so replies get much slower." },
 ];
 export const SVC_KEY: Record<string, string> = { 'Demon AI': 'ollama', Davency: 'comfyui', '3D Engine': 'blender' };
