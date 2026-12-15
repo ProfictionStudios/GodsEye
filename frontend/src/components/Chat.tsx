@@ -417,8 +417,16 @@ export default function ChatView() {
   const [agentList, setAgentList] = useState<AgentInfo[]>([]);
   const [target, setTarget] = useState("local");
   const [agentCtx, setAgentCtx] = useState(false);
+  const poolWas = useRef(false);
   useEffect(() => {
-    const load = () => api.agents().then((r) => setAgentList(r.agents.filter((a) => a.installed))).catch(() => {});
+    const load = () => api.agents().then((r) => {
+      const list = r.agents.filter((a) => a.installed);
+      setAgentList(list);
+      const pool = list.some((a) => a.id === "pool");
+      if (pool && !poolWas.current) setTarget((t) => (t === "local" ? "pool" : t));   // multi-GPU just started: the chat uses it
+      if (!pool && poolWas.current) setTarget((t) => (t === "pool" ? "local" : t));   // stopped: back to Demon on this PC
+      poolWas.current = pool;
+    }).catch(() => {});
     load();
     window.addEventListener("ge-pool-changed", load);   // a model across the GPU pool appears as "GPU pool" while it runs
     return () => window.removeEventListener("ge-pool-changed", load);

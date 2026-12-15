@@ -80,7 +80,7 @@ export default function ClusterPanel() {
 /** One model across every connected GPU: llama-server on this PC with --rpc to each worker. What each device holds comes from
  * llama-server's own load log. While it runs it uses the 3090's VRAM: Demon AI models are unloaded when it starts. */
 function PoolModel({ workers }: { workers: number }) {
-  const { models } = useApp();
+  const { models, model: chatModel } = useApp();
   const ctxTable = useCtxTable();
   const [info, setInfo] = useState<LlamaInfo | null>(null);
   const [pool, setPool] = useState<PoolStatus | null>(null);
@@ -108,7 +108,7 @@ function PoolModel({ workers }: { workers: number }) {
     const t = window.setInterval(tick, installing || loading ? 2000 : 15000);
     return () => { alive = false; window.clearInterval(t); };
   }, [installing, loading]);
-  useEffect(() => { if (!model && models.length) setModel(models.find((m) => m.startsWith("qwen3-coder")) || models[0]); }, [models, model]);
+  useEffect(() => { if (!model && models.length) setModel(models.includes(chatModel) ? chatModel : models[0]); }, [models, model, chatModel]);   // the chat's model
 
   const act = async (f: () => Promise<any>) => { setBusy(true); setErr(null); try { await f(); } catch (e: any) { setErr(e.message); } finally { setBusy(false); } };
   const best = ctxTable[model]?.best;
@@ -144,7 +144,7 @@ function PoolModel({ workers }: { workers: number }) {
               <span className="min-w-0 truncate text-mute">{d.where === "worker" ? (d.pc || d.ip) : d.where === "cpu" ? "this PC's RAM (CPU)" : "this PC"} <span className="text-faint">· {d.device}</span></span>
               <span className="shrink-0 tabular-nums text-ink">{mb(d.total_mb)}</span></div>))}
           {pool.layers && <div className="text-[11px] text-faint">{pool.layers.on_gpu} of {pool.layers.total} layers on GPUs{(pool.skipped ?? []).length ? ` · not used: ${pool.skipped!.join(", ")}` : ""}</div>}
-          {pool.status === "ready" && <div className="text-[11px] text-mute">Ready. In a chat: options › Who answers › <span className="text-ink">GPU pool</span>; agents see it as the provider "pool".
+          {pool.status === "ready" && <div className="text-[11px] text-mute">Ready. The chat now answers with <span className="text-ink">GPU pool</span> (options › Who answers to change it); agents see it as the provider "pool".
             {pool.chat_url && <> <a className="inline-flex items-center gap-0.5 text-gold hover:underline" href={pool.chat_url} target="_blank" rel="noreferrer">llama.cpp chat <ExternalLink size={10} /></a></>}</div>}
         </>
       ) : (
@@ -154,10 +154,10 @@ function PoolModel({ workers }: { workers: number }) {
             <select className="field !w-auto !py-1 text-[11.5px]" value={ctx || best || 32768} onChange={(e) => setCtx(+e.target.value)} title="Context length (best = the Thinking slider's King for this model)">
               {choices.map((c) => <option key={c} value={c}>{kTok(c)}{c === best ? " (best)" : ""}</option>)}</select>
           </div>
-          <button className="btn !py-1 text-xs" disabled={busy || !model} onClick={() => act(async () => setPool(await cluster.poolStart(model, ctx || best)))}
-            title="Unloads the Demon AI models from this PC's GPU, then loads this model across this PC and every connected worker">
-            {busy ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />} Start on {workers ? `this PC + ${workers} worker${workers > 1 ? "s" : ""}` : "this PC only"}</button>
-          {workers === 0 && <div className="text-[11px] text-faint">No worker connected: it would run on this PC's GPU alone.</div>}
+          <button className="btn btn-gold !py-1 text-xs" disabled={busy || !model} onClick={() => act(async () => setPool(await cluster.poolUse(model, ctx || best)))}
+            title="Finds the worker PCs on your network now, unloads the Demon AI models from this PC's GPU, then loads this model across this PC and every worker. The chat then answers with it until you press Stop.">
+            {busy ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />} Use multi-GPU (Wi-Fi)</button>
+          <div className="text-[11px] text-faint">{workers ? `${workers} worker PC${workers > 1 ? "s" : ""} connected now; ` : ""}it looks for worker PCs again when you press it.</div>
         </>
       )}
       {err && <div className="text-[11px] text-warn">{err}</div>}

@@ -331,6 +331,7 @@ export const cluster = {
   install: (flavour: string) => post<LlamaInfo>("/api/cluster/llama/install", { flavour }),
   pool: () => j<PoolStatus>("/api/cluster/pool"),
   poolStart: (model: string, ctx?: number) => post<PoolStatus>("/api/cluster/pool/start", { model, ctx }),
+  poolUse: (model: string, ctx?: number) => post<PoolStatus>("/api/cluster/pool/use", { model, ctx }),
   poolStop: () => post<PoolStatus>("/api/cluster/pool/stop"),
 };
 export interface LlamaInfo {

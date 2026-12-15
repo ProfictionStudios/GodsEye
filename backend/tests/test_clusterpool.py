@@ -86,6 +86,20 @@ def test_pool_is_offered_only_while_it_answers(tmp_path, monkeypatch):
     assert "pool" not in P.catalog()
 
 
+def test_use_multi_gpu_says_why_no_worker_is_ready(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+    monkeypatch.setattr(cluster, "connect", lambda addresses=None: {"workers": [
+        {"name": "ALLY", "ip": "192.168.1.20", "rpc_port": 50052, "online": True, "tag_ok": False, "tag": "b12000"},
+        {"name": "FLOWX13", "ip": "192.168.1.17", "rpc_port": 50052, "online": False, "tag_ok": True, "error": "timed out"}]})
+    r = TestClient(main.app, base_url="http://127.0.0.1:8700").post("/api/cluster/pool/use", json={"model": "llama3.2:latest"})
+    assert r.status_code == 409
+    assert "ALLY runs llama.cpp b12000" in r.json()["detail"] and "FLOWX13 answered but its RPC port 50052 is closed" in r.json()["detail"]
+    monkeypatch.setattr(cluster, "connect", lambda addresses=None: {"workers": []})
+    r = TestClient(main.app, base_url="http://127.0.0.1:8700").post("/api/cluster/pool/use", json={"model": "llama3.2:latest"})
+    assert r.status_code == 409 and "None answered" in r.json()["detail"]
+
+
 def test_not_running_process_is_not_ours():
     assert clusterpool._ours(None) is False
     assert clusterpool._image_of(999999) is None

@@ -30,12 +30,21 @@ Downloads (official llama.cpp releases from github.com/ggml-org/llama.cpp, build
 | CUDA 13.5 (drivers that report CUDA 13.x) | 238 MB, plus the 407 MB CUDA runtime |
 | CUDA 12.4 (older drivers, 12.4 to 12.x) | 392 MB, plus 373 MB |
 
-Which GPUs a worker shares:
-- **Backend:** CUDA when every real GPU in the PC is NVIDIA, otherwise Vulkan. The Flow X13 with the RX 6850M XT dock therefore
-  uses Vulkan; with the RTX 3080 dock it uses CUDA.
-- **Integrated GPUs** are skipped when the PC also has a dedicated one. On the ROG Ally the integrated GPU is the only one, so it
-  is shared.
-- **Forcing Vulkan:** `GodsEye-Worker.bat /vulkan` uses Vulkan even on NVIDIA.
+Which GPUs a worker shares: **every GPU in the PC** with at least 1 GB, built-in graphics included (for example the Ally's Radeon
+780M, which uses the RAM you assign to it as VRAM). Software renderers are never counted.
+
+| PC | Shared | Build |
+|---|---|---|
+| ROG Ally + RX 6850M XT dock | RX 6850M XT 12 GB + Radeon 780M 8 GB | Vulkan |
+| Flow X13 + RTX 3080 dock | RTX 3080 16 GB + GTX 1650 4 GB + built-in Radeon | Vulkan |
+| A PC whose GPUs are all NVIDIA | all of them | CUDA (faster) |
+
+- **Backend:** CUDA cannot drive AMD or Intel GPUs. So a PC uses CUDA only when every GPU it shares is NVIDIA; otherwise all of
+  its GPUs run through Vulkan. The CUDA build is downloaded only when it will be used.
+- **`/dedicated`** leaves built-in graphics out: less VRAM, but no slow shared-RAM GPU in the chain. A PC with only built-in
+  graphics (the Ally without its dock) still shares it. On the Flow X13 with the 3080 dock this switches to CUDA.
+- **`/vulkan`** uses Vulkan even when CUDA would apply.
+- These choices are tested (`backend/tests/test_worker_script.py`) with the device lists of your Ally, Flow X13 and desktop.
 
 Other options:
 - `/reinstall` sets the worker up again and asks the questions again.
@@ -68,14 +77,16 @@ How it works:
 
 ## Run one model across all the GPUs
 
-In the GPU pool panel, under **Run a model across these GPUs**:
+In the GPU pool panel, under **Run a model across these GPUs**, one button does it all: **Use multi-GPU (Wi-Fi)**. It finds the
+worker PCs on your network again, then loads the chosen model across this PC and all of them. The steps:
 
 1. **Install llama.cpp on this PC (once).** It must be build b13269, the same as on the workers.
    - Downloads come from the official llama.cpp releases: Vulkan is 29 MB; CUDA 13.5 is 644 MB and faster on the 3090.
    - Builds go to `E:\GodsEye\cluster\llama\b13269-<build>`. CUDA is used when it's installed.
-2. **Pick a model and a context.** Every Demon AI (Ollama) model is offered. The context defaults to the model's best, the
+2. **Pick a model and a context.** The chat's current model is preselected; every Demon AI (Ollama) model is offered. The context defaults to the model's best, the
    Thinking slider's King value. With the workers' VRAM added, longer contexts and bigger models fit.
-3. **Press Start.** God's Eye then:
+3. **Press Use multi-GPU (Wi-Fi).** If no worker PC is ready, it says why (none answered, a closed RPC port, or a worker on
+   another llama.cpp build) and loads nothing. Otherwise God's Eye:
    - refuses to start while an image, video or 3D job is using the GPU, and otherwise unloads the Demon AI models and Davency's
      cache from the 3090;
    - starts `llama-server` with the model's own Ollama file. The file is read only, never moved or renamed.
@@ -87,7 +98,9 @@ In the GPU pool panel, under **Run a model across these GPUs**:
    the number of layers on GPUs. These figures come from llama.cpp's own load log, so they prove the workers are really used.
 
 Using it:
-- **Chat:** options › **Who answers** › **GPU pool · model**.
+- **Chat:** switches to **GPU pool · model** by itself when the model is ready, and back to Demon on this PC when you press Stop.
+  You can change it in options › **Who answers**. In this mode the chat is a plain conversation with the model: Demon's web
+  search, memory tools, Thinking levels and pictures apply only to Demon on this PC.
 - **Agents:** they see it as the provider `pool`.
 - **llama.cpp's own chat page:** linked from the panel (http://127.0.0.1:8091).
 
@@ -99,6 +112,15 @@ Tested on 15 Dec 2026, on the 3090 alone (no worker was running):
 - Stop closed it.
 
 A real worker is the next test.
+
+## What it gives you
+
+More **VRAM**, not more speed:
+- **Bigger models and longer contexts:** models and contexts too big for the 3090's 24 GB run fully on GPUs instead of spilling
+  into system RAM. That is much faster than the spill.
+- **Not faster for models that already fit:** llama.cpp splits a model by layers, and every reply passes through each GPU in turn.
+  The slower GPUs and every Wi-Fi hop add time, so a model that fits on the 3090 alone answers faster there.
+- **Wired network:** an Ethernet cable on the laptops makes both loading and replies faster.
 
 ## Security
 

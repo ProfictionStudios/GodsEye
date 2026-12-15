@@ -122,7 +122,7 @@ export function ModelManager() {
                   </div>
                   <label className="flex items-center justify-end gap-2 text-mute" title={`Best context = the Thinking slider's King. Lower levels use part of it: ${(m.ladder || []).map((c) => k(c)).join(" / ")}`}>Best context
                     <select className="field !w-auto !py-1 text-[12px]" value={m.ctx_setting} onChange={(e) => setCtx(m.name, Number(e.target.value))}>
-                      <option value={0}>{k(m.best_ctx)} · {m.best_source.startsWith("your RTX") ? "your 3090 guide" : "automatic"}</option>
+                      <option value={0}>{k(m.best_ctx)} · {m.best_source.startsWith("measured") ? "measured here" : m.best_source.startsWith("your RTX") ? "your 3090 guide" : "automatic"}</option>
                       {CTX_CHOICES.filter((c) => !m.max_ctx || c <= m.max_ctx).map((c) => <option key={c} value={c}>{k(c)}{fitsAll && c > m.fit_ctx ? " (capped to fit)" : ""}</option>)}
                     </select>
                   </label>

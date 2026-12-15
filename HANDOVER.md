@@ -1,52 +1,63 @@
 # God's Eye: handover
 
-Written automatically 2026-12-15 02:42 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
+Written automatically 2026-12-15 11:55 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
 
 ## 1. Latest requests and result
 
-- **User** (2026-12-14 20:20 UTC): This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.
-
-<system-reminder>
-<tools-used-before-summary>Agent, AskUserQuestion, Bash, CrossSessionMessage, Edit, Glob, Grep, Monitor, PowerShell, Read, SendMessage, SendUserFile, Skill, TaskStop, ToolSearch, WebFetch, WebSearch, Write, mcp__Claude_Browser__browser_batch, mcp__Claude_Browser__computer, mcp__Claude_Browser__find, mcp__Claude_Browser__form_input, mcp__Claude_Browser__get_page_text, mcp__Claude_Browser__javascript_tool, mcp__Claude_Browser__ …
-- **User** (2026-12-14 20:38 UTC): [{'type': 'text', 'text': "<system-reminder>\nWhen asked to suggest the user's next message, suggest only a follow-up to your last answer here, never the original session's pending work (its open question, its commit, its push); with no such follow-up, suggest nothing.\n</system-reminder>\n\n"}, {'type': 'text', 'text': 'i want absalute best so measure and fint the best context size or find online and max for 3090'}]  *(sent mid-turn)*
-- **User** (2026-12-14 20:57 UTC): Base directory for this skill: C:\Users\akash\AppData\Local\Claude-Data\claude_pzs8sxrjxfjjc\local-agent-mode-sessions\skills-plugin\54f4afdf-75b1-47b0-a032-853a2bed688d\bf2fe3f2-3e1a-4ec2-aea4-5c2aec317655\skills\pdf
-
-# PDF Processing Guide
-
-## Overview
-
-This guide covers essential PDF processing operations using Python libraries and command-line tools. For advanced features, JavaScript libraries, and detailed examples, see REFERENCE.md. If you need to fill out a PDF form, read FORMS.md and follow its instructions.
-
-## Quick Start
-
-```python
-from pypdf import PdfReader, PdfWriter
-
-# Read a PD …
 - **User** (2026-12-14 21:11 UTC): [Image: original 900x2600, displayed at 892x2576. Multiply coordinates by 1.01 to map to original image.]
+- **User** (2026-12-14 21:31 UTC): [Usage limit reached; a short grace allowance remains, then this turn is cut off without warning. Judge what's left: if it's genuinely only a few steps, finish it properly, then stop and say so without extra polishing. Otherwise don't attempt it all: finish the piece in hand and at most two more like it, then stop. The allowance also pays for any subagents you have running: they don't get this message and will keep going, so it's up to you how to handle them. Either way, end by telling the user their usage limit was reached, what's done and what's left.]
+- **User** (2026-12-14 21:34 UTC): [Earlier usage-limit notes no longer apply. Continue working normally. Don't mention this to the user.]
+- **User** (2026-12-15 06:14 UTC): Another Claude session sent a message:
+<cross-session-message from="local_92900f41-5fa8-40a9-adf2-ef64ffd71093" from-name="GodSEye">
+Please finish the two open checks of your RTX 3090 model benchmark. The user just said in the main God's Eye chat: "continue the benchmark in side chat".
 
-**Claude's latest message** (2026-12-14 21:12 UTC):
+What is left from your report (E:\AI\Reports\RTX3090_Model_Report.pdf):
+1. The gemma4 thinking-on recheck (section 7b): you stopped after 2 of 6 puzzles. Run the remaining 4 with the same settings (thinking on, 16,000-token budget) and record right / no visible answer / time.
+2. GLM-4.7-Flash's one unanswered r …
 
-> The benchmark is on model 1 of 7, `qwen3.5:4b`, and has about 35–45 minutes left. The rest of the report is drafted: the context tables, fill tests, speed and power, and the stories and replies I judged. When the benchmark finishes, I'll add the ranking, the true/false check against your guide, and the recommendations, then send you the PDF.
+**Claude's latest message** (2026-12-15 06:24 UTC):
+
+> I finished the two checks I'd cut short. The updated report is [RTX3090_Model_Report.pdf](Reports/RTX3090_Model_Report.pdf), and the results and King contexts have gone to the main God's Eye chat.
+> 
+> **`gemma4` with thinking on** (16,000-token budget): 3 of 6 reasoning puzzles right.
+> - **Right:** three answers, after 11–83 seconds.
+> - **No answer:** the other three used all 16,000 tokens thinking and stopped there.
+> - **Thinking off:** 6 of 6 right, in 2–26 seconds each.
+> 
+> So the advice in the report stands: run `gemma4` with thinking off.
+> 
+> **`glm-4.7-flash`** (the one puzzle it hadn't answered): with thinking on and the same budget, it thought for 4.6 minutes and still gave no answer. The report now says to keep its thinking off for short tasks.
+> 
+> **Updated in the PDF:**
+> - the recheck table (section 7b);
+> - the `gemma4` and GLM notes in the ranking and benchmark sections;
+> - the thinking advice in the recommended settings;
+> - the timing table.
+> 
+> **Main chat:** it now has every puzzle's result and your King values. It's already putting those values into God's Eye's code, so this chat didn't touch God's Eye. The GPU is free again.
 
 ## 2. State right now
 
-- **Backend** http://127.0.0.1:8700 is up. Jobs: 1 running, 0 queued: llmbench 0dad54f5f1b14954 (None).
+- **Backend** http://127.0.0.1:8700 is up. Jobs: 0 running, 0 queued.
 - **Git** branch `main`. Uncommitted: 
 ```
  M HANDOVER.md
-M  backend/app/aimanager/providers.py
-A  backend/app/clusterpool.py
-M  backend/app/main.py
-A  backend/tests/test_clusterpool.py
+M  backend/app/clusterpool.py
+M  backend/app/routing.py
+M  backend/tests/test_clusterpool.py
+M  backend/tests/test_context_ladder.py
+A  backend/tests/test_worker_script.py
+M  cluster/GodsEye-Worker.bat
 M  cluster/README.md
 M  frontend/src/api.ts
 M  frontend/src/components/Chat.tsx
 M  frontend/src/components/ClusterPanel.tsx
+M  frontend/src/components/ModelManager.tsx
  m vendor/mesh2motion-app
 ```
 - **Last commits**
 ```
+c7648cc Run one model across the GPU pool (llama-server --rpc), usable from chat
 9f9b078 Real model names, King = each model's best context, GPU pool across PCs
 6c0b102 Redesign Batch 3: Geometry workspace (optimise stage, presets, automatic preset, viewer looks, TRELLIS geometry-only) + auto-updated HANDOVER.md
 bf30106 Redesign Batch 2: New Model workspace, per-workspace AI agent, simplified 3D main screen
@@ -54,7 +65,6 @@ c45ed0e Redesign Batch 1: audit of the 3D workflow and the Unity texture artefac
 d72884b P3-SAM: Windows install (Sonata from config, numpy<2) and ranger trial - bun once, no eyes
 8c4d689 Pipeline docs: Hunyuan3D-Part research (licence, 9.5 GB, OOM on 95 GB GPUs, Windows, Test B fit)
 dc00d0e PartLLM: Windows install (sdpa patch) and ranger trial - not good enough for hair/eyes
-d8ee08b Pipeline docs: PartLLM size and Windows check (9.84 GB, flash-attn blocker, sdpa route)
 ```
 - **Newest pipeline projects** (name, where it stands, id):
   - chest geometry-only (Batch 3 test): Optimise mesh: Waiting for approval (`f7c0ce2b82964656`)

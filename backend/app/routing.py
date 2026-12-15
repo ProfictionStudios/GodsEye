@@ -163,6 +163,12 @@ OVERHEAD_PER_32K = 0.35    # compute buffers grow with context
 
 
 def need_gb(m: dict, ctx: int) -> float:
+    """VRAM a model needs at ctx tokens. Models measured on this 3090 (BEST_CTX) are anchored to that real figure and only the
+    difference in context is estimated; others use the formula (on the safe side, about 0.5-2 GB high)."""
+    per_tok = (m["kv_per_token"] or 0) / 2**30 + OVERHEAD_PER_32K / 32768
+    meas = BEST_CTX.get(m.get("name") or "")
+    if meas and m.get("kv_per_token"):
+        return meas[1] + per_tok * (ctx - meas[0])
     kv = (m["kv_per_token"] or 0) * ctx / 2**30 + (m.get("kv_fixed_gb") or 0)
     return m["size_gb"] + kv + OVERHEAD_GB + OVERHEAD_PER_32K * ctx / 32768
 
@@ -198,7 +204,8 @@ def fit_ctx(m: dict, budget_gb: float) -> int:
     if not m.get("kv_per_token"):
         return 0
     per_tok = m["kv_per_token"] / 2**30 + OVERHEAD_PER_32K / 32768
-    room = budget_gb - m["size_gb"] - OVERHEAD_GB - (m.get("kv_fixed_gb") or 0)
+    base = need_gb(m, 0)   # weights + fixed caches + buffers (anchored to the measurement when there is one)
+    room = budget_gb - base
     if room <= 0:
         return 0
     n = int(room / per_tok) // 1024 * 1024
@@ -206,18 +213,22 @@ def fit_ctx(m: dict, budget_gb: float) -> int:
 
 
 # ---------------------------------------------------------------- best context per model (the Thinking slider's "King")
-# From the user's "RTX 3090 Local AI Model Guide", section 5 "Recommended starting configuration". Checked on this RTX 3090 on
-# 15 Dec 2026 (q8_0 KV cache, flash attention on): real VRAM growth after one request at that context, measured with nvidia-smi.
-# Every model stayed fully on the GPU (nothing on the CPU).
-GUIDE_CTX = {
-    "qwen3.5:4b": (32768, 4.46),
-    "gemma4:26b-a4b-it-mtp-q4_K_M": (65536, 19.44),
-    "qwen3.8:27b": (32768, 18.12),
-    "qwen3-coder:30b": (32768, 19.2),
-    "gpt-oss:20b": (32768, 12.66),
-    "glm-4.7-flash:latest": (32768, 18.84),
-    "llama3.2:latest": (32768, 4.25),   # not in the guide: treated like its other small model (Qwen3.5 4B, 32K)
+# Measured on this RTX 3090 on 15 Dec 2026 (side-chat benchmark, E:\AI\Reports\RTX3090_Model_Report.pdf, section 12; q8_0 KV cache,
+# flash attention on): the largest context that stays 100% on the GPU with at least 1 GB of the card free while the desktop uses
+# its normal ~2 GB, filled to ~90% and checked (each model found a note planted near the start). Second value: the model's real
+# card use at that context (nvidia-smi, desktop excluded). gemma4 160K and qwen3.8 112K also loaded, but only with a smaller
+# desktop share; glm 128K loaded but wrote at 4 tok/s.
+BEST_CTX = {
+    "qwen3.8:27b": (98304, 20.8),
+    "gemma4:26b-a4b-it-mtp-q4_K_M": (131072, 20.7),
+    "qwen3-coder:30b": (81920, 21.0),
+    "glm-4.7-flash:latest": (98304, 20.7),
+    "gpt-oss:20b": (131072, 14.2),
+    "qwen3.5:4b": (262144, 9.2),
+    "llama3.2:latest": (131072, 10.4),
 }
+# The user's "RTX 3090 Local AI Model Guide" (section 5, starting contexts): used for other tags of the same models, which were not
+# measured (a different quantisation needs a different amount of memory).
 GUIDE_FAMILY = {"qwen3.5": 32768, "gemma4": 65536, "qwen3.8": 32768, "qwen3-coder": 32768, "gpt-oss": 32768, "glm-4.7-flash": 32768}
 # Share of the best context for each Thinking level (Low, Medium, High, Extra, Max, Ultra, King). Few distinct values on purpose:
 # Demon AI reloads a model whenever its context changes, so neighbouring levels share a size.
@@ -226,14 +237,15 @@ LADDER_FLOOR = 8192
 
 
 def best_ctx(m: dict | None, name: str, settings: dict | None = None, card_gb: float | None = None) -> tuple[int, str]:
-    """(tokens, where the number comes from) for the top Thinking level. Your own per-model setting wins, then your guide."""
+    """(tokens, where the number comes from) for the top Thinking level. Your own per-model setting wins, then the measurement on
+    this 3090, then your guide (for other tags of the same models)."""
     s = settings if settings is not None else C.get_settings()
     cap = int((m or {}).get("max_ctx") or 0) or 10**9
     own = int((s.get("model_ctx") or {}).get(name) or 0)
     if own:
         return min(own, cap), "your setting in Settings > Models"
-    if name in GUIDE_CTX:
-        return min(GUIDE_CTX[name][0], cap), f"your RTX 3090 guide (measured here: {GUIDE_CTX[name][1]:g} GB, all on the GPU)"
+    if name in BEST_CTX:
+        return min(BEST_CTX[name][0], cap), f"measured on this 3090 ({BEST_CTX[name][1]:g} GB of the card at that length, all on the GPU)"
     fam = name.split(":")[0]
     if fam in GUIDE_FAMILY:
         return min(GUIDE_FAMILY[fam], cap), "your RTX 3090 guide"

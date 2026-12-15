@@ -414,6 +414,24 @@ async def api_pool_start(b: StartIn):
         raise HTTPException(400, str(e))
 
 
+@cluster.router.post("/pool/use")
+async def api_pool_use(b: StartIn):
+    """One click ("Use multi-GPU (Wi-Fi)"): find the worker PCs now, then load the model across this PC and every one of them."""
+    import asyncio
+    st = await asyncio.to_thread(cluster.connect)
+    usable = [w for w in st["workers"] if w.get("online") and w.get("tag_ok")]
+    if not usable:
+        why = []
+        for w in st["workers"]:
+            if not w.get("tag_ok"):
+                why.append(f"{w['name']} runs llama.cpp {w.get('tag') or '?'}, not {cluster.LLAMA_TAG} (run GodsEye-Worker.bat there again)")
+            elif not w.get("online"):
+                why.append(f"{w['name']} answered but its RPC port {w['rpc_port']} is closed ({w.get('error') or 'no connection'})")
+        raise HTTPException(409, "No worker PC is ready. " + ("; ".join(why) if why else
+                            "None answered: start GodsEye-Worker.bat on the other PCs (same Wi-Fi, set to Private), or add a PC's address with +."))
+    return await api_pool_start(StartIn(model=b.model, ctx=b.ctx, use_workers=True))
+
+
 @cluster.router.post("/pool/stop")
 async def api_pool_stop():
     import asyncio

@@ -4,13 +4,15 @@ title God's Eye GPU worker
 rem ==================================================================================================================
 rem  God's Eye GPU worker. Copy this one file to each extra PC (Flow X13, ROG Ally, ...) and double-click it.
 rem
-rem  First run: installs llama.cpp build b13269 (its GPU RPC server) in C:\GodsEyeWorker - Vulkan for every GPU, plus
-rem  CUDA when the PC has an NVIDIA GPU - and opens the Windows firewall for your PRIVATE network only. It asks for
-rem  administrator rights once for that.
-rem  Every run: shares this PC's GPUs with God's Eye on your main PC until you close this window.
+rem  First run: installs llama.cpp build b13269 (its GPU RPC server) in C:\GodsEyeWorker - Vulkan, which drives every GPU
+rem  (NVIDIA, AMD, Intel, built-in graphics), plus CUDA when all of the PC's GPUs are NVIDIA - and opens the Windows firewall
+rem  for your PRIVATE network only. It asks for administrator rights once for that. Later runs update it when needed.
+rem  Every run: shares EVERY GPU of this PC (built-in graphics too, e.g. a Radeon 780M using RAM as VRAM) with God's Eye on
+rem  your main PC until you close this window.
 rem
 rem  Options:   GodsEye-Worker.bat /reinstall      download and set up again
 rem             GodsEye-Worker.bat /vulkan         share through Vulkan even on NVIDIA (if CUDA gives trouble)
+rem             GodsEye-Worker.bat /dedicated      leave built-in graphics out (less VRAM, but no slow shared-RAM GPU)
 rem             GodsEye-Worker.bat /uninstall      remove the worker, its firewall rules and its folder
 rem  The PowerShell part of this file starts at the #PS-BEGIN line.
 rem ==================================================================================================================
@@ -60,17 +62,25 @@ function Get-CudaDriver {
   [version]'0.0'
 }
 
-function Get-Flavours {
-  # Vulkan runs on every GPU (NVIDIA, AMD, Intel, integrated). CUDA is faster on NVIDIA, if the driver is new enough.
-  $f = @('vulkan')
-  $nv = @(Get-CimInstance Win32_VideoController | Where-Object { "$($_.Name) $($_.AdapterCompatibility)" -match 'NVIDIA' }).Count -gt 0
-  if ($nv) {
-    $cv = Get-CudaDriver
-    # CUDA minor-version compatibility: the 13.5 build runs on any CUDA 13.x driver; 12.4 for 12.4 - 12.x drivers
-    if ($cv -ge [version]'13.0') { $f += 'cuda-13.5' } elseif ($cv -ge [version]'12.4') { $f += 'cuda-12.4' }
-    else { Say "  NVIDIA GPU found, but its driver is too old for CUDA 12.4: it will run through Vulkan. Update the NVIDIA driver for CUDA." Yellow }
-  }
-  $f
+function Select-Shared($devs) {
+  # every GPU llama.cpp can use with at least 1 GB, built-in graphics included; /dedicated leaves the built-in ones out
+  $ok = @($devs | Where-Object { $_.total_mb -ge 1024 -and $_.name -notmatch 'llvmpipe|SwiftShader|Microsoft Basic' })
+  if ("$env:GE_ARGS" -match '/dedicated') { $d = @($ok | Where-Object { -not $_.integrated }); if ($d.Count -gt 0) { $ok = $d } }
+  $ok
+}
+
+function Get-CudaWanted {
+  # the CUDA build, only when every GPU this PC shares is NVIDIA (CUDA cannot drive AMD or Intel GPUs: then all run on Vulkan)
+  if ("$env:GE_ARGS" -match '/vulkan') { return $null }
+  if (-not (Test-Path (Join-Path $ROOT "llama\$TAG-vulkan\llama-server.exe"))) { return $null }
+  $share = @(Select-Shared @(Get-Devices 'vulkan'))
+  if ($share.Count -eq 0 -or @($share | Where-Object { $_.name -notmatch 'NVIDIA' }).Count -gt 0) { return $null }
+  $cv = Get-CudaDriver
+  # CUDA minor-version compatibility: the 13.5 build runs on any CUDA 13.x driver; 12.4 for 12.4 - 12.x drivers
+  if ($cv -ge [version]'13.0') { return 'cuda-13.5' }
+  if ($cv -ge [version]'12.4') { return 'cuda-12.4' }
+  Say "  NVIDIA driver too old for CUDA 12.4: these GPUs run through Vulkan. Update the NVIDIA driver for CUDA." Yellow
+  $null
 }
 
 function Get-Download($name, $dest) {
@@ -134,8 +144,10 @@ function Install-Worker {
   New-Item -ItemType Directory -Force $ROOT | Out-Null
   $old = $null
   if (Test-Path $CFG) { $old = Get-Content $CFG -Raw | ConvertFrom-Json }
-  $fl = @(Get-Flavours)
-  foreach ($f in $fl) { Install-Flavour $f }
+  Install-Flavour 'vulkan'
+  $fl = @('vulkan')
+  $cw = Get-CudaWanted   # needs the Vulkan build to see the GPUs
+  if ($cw) { Install-Flavour $cw; $fl += $cw }
   $master = ''
   if ($old -and $old.master_ip) { $master = $old.master_ip }
   elseif (-not $old) {
@@ -173,7 +185,9 @@ function Uninstall-Worker {
 function Test-NeedsInstall {
   if (-not (Test-Path $CFG)) { return $true }
   if ((Get-Content $CFG -Raw | ConvertFrom-Json).tag -ne $TAG) { return $true }
-  foreach ($f in @(Get-Flavours)) { if (-not (Test-Path (Join-Path $ROOT "llama\$TAG-$f\ggml-rpc-server.exe"))) { return $true } }
+  if (-not (Test-Path (Join-Path $ROOT "llama\$TAG-vulkan\ggml-rpc-server.exe"))) { return $true }
+  $cw = Get-CudaWanted   # e.g. an NVIDIA XG Mobile plugged in since the last run
+  if ($cw -and -not (Test-Path (Join-Path $ROOT "llama\$TAG-$cw\ggml-rpc-server.exe"))) { return $true }
   if (-not (Get-NetFirewallRule -DisplayName "$RULE*" -ErrorAction SilentlyContinue)) { return $true }
   $false
 }
@@ -199,19 +213,14 @@ function Start-Worker {
     Say "Something already listens on port ${RPC_PORT}: the worker is probably running in another window." Yellow
     return
   }
-  # backend: CUDA when every real (non-integrated) GPU is NVIDIA and CUDA is installed; Vulkan otherwise
-  $vk = @(Get-Devices 'vulkan')
-  $discrete = @($vk | Where-Object { -not $_.integrated })
-  $cuda = @($cfg.flavours | Where-Object { $_ -like 'cuda-*' }) | Select-Object -First 1
-  if ("$env:GE_ARGS" -match '/vulkan') { $cuda = $null }
-  $fl = 'vulkan'; $devs = $vk
-  if ($cuda -and $discrete.Count -gt 0 -and @($discrete | Where-Object { $_.name -notmatch 'NVIDIA' }).Count -eq 0) {
-    $cu = @(Get-Devices $cuda)
-    if ($cu.Count -gt 0) { $fl = $cuda; $devs = $cu }
+  # every GPU of this PC (built-in graphics too; /dedicated leaves those out). CUDA when all of them are NVIDIA and installed.
+  $share = @(Select-Shared @(Get-Devices 'vulkan'))
+  $fl = 'vulkan'
+  $cuda = Get-CudaWanted
+  if ($cuda -and @($cfg.flavours) -contains $cuda) {
+    $cu = @(Get-Devices $cuda | Where-Object { $_.total_mb -ge 1024 })
+    if ($cu.Count -gt 0) { $fl = $cuda; $share = $cu }
   }
-  # share the real GPUs; an integrated GPU only when the PC has nothing else (e.g. the ROG Ally)
-  $share = @($devs | Where-Object { -not $_.integrated -and $_.total_mb -ge 1024 })
-  if ($share.Count -eq 0) { $share = @($devs | Where-Object { $_.total_mb -ge 1024 }) }
   if ($share.Count -eq 0) { throw "llama.cpp found no usable GPU on this PC." }
   $info = [ordered]@{
     godseye_worker = 1; name = $env:COMPUTERNAME; tag = $TAG; backend = $fl; rpc_port = $RPC_PORT; started = (Get-Date).ToString('s')
