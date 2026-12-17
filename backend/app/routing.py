@@ -308,12 +308,25 @@ def best_ctx(m: dict | None, name: str, settings: dict | None = None, card_gb: f
     return min(8192, cap), "8K default (model not in your guide)"
 
 
-def ladder(best: int, floor: int = LADDER_FLOOR, full: int | None = None) -> list[int]:
-    """Context for each Thinking level: Low ... King (= best) in even steps, then Max (= the model's full window).
-    floor: the lowest level never goes below it (8K for chat, 32K for the Code tab), unless the best context itself is smaller."""
-    low = min(best, max(floor, best // 4))
-    steps = [(low + (best - low) * i // (EFFORT_STEPS - 1)) // 1024 * 1024 for i in range(EFFORT_STEPS)]
-    steps[-1] = best
+SMALL_STEPS = [4096, 8192, 16384, 32768]   # Low, Medium, High, Extra in the default slider
+
+
+def ladder(best: int, floor: int = LADDER_FLOOR, full: int | None = None, legacy: bool | None = None) -> list[int]:
+    """Context for each Thinking level, Low ... King (= best), then Max (= the model's full window).
+    Default: Low 4K, Medium 8K, High 16K, Extra 32K, then Deep and Ultra in even ratio steps from 32K up to King.
+    legacy (the "Legacy slider" setting): even steps from a quarter of King up to King.
+    floor >= 32K (the Code tab, which reads files): always even steps from the floor up to King."""
+    if legacy is None:
+        legacy = bool(C.get_settings().get("legacy_ladder"))
+    if legacy or floor >= 32768:
+        low = min(best, max(floor, best // 4))
+        steps = [(low + (best - low) * i // (EFFORT_STEPS - 1)) // 1024 * 1024 for i in range(EFFORT_STEPS)]
+    else:
+        steps = [min(c, best) for c in SMALL_STEPS]
+        base = min(SMALL_STEPS[-1], best)
+        ratio = (best / base) ** (1 / 3)
+        steps += [min(best, int(base * ratio ** i) // 1024 * 1024) for i in (1, 2)]
+    steps = steps[:EFFORT_STEPS - 1] + [best]
     return steps + [max(best, int(full or best))]
 
 

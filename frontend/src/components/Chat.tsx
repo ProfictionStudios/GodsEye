@@ -266,17 +266,24 @@ let ctxCache: Promise<Record<string, CtxRow>> | null = null;
 export function useCtxTable() {
   const [t, setT] = useState<Record<string, CtxRow>>({});
   useEffect(() => {
-    if (!ctxCache) ctxCache = api.modelsContext().then((r) => r.models).catch(() => { ctxCache = null; return {}; });
-    ctxCache.then(setT);
+    const load = () => {
+      if (!ctxCache) ctxCache = api.modelsContext().then((r) => r.models).catch(() => { ctxCache = null; return {}; });
+      ctxCache.then(setT);
+    };
+    load();
+    window.addEventListener("ge-ctx-reload", load);   // e.g. after the Legacy slider checkbox changes the steps
+    return () => window.removeEventListener("ge-ctx-reload", load);
   }, []);
   return t;
 }
+export function reloadCtxTable() { ctxCache = null; window.dispatchEvent(new Event("ge-ctx-reload")); }
 
 export function EffortMenu({ value, onChange, ctx, source, fullRam, best, bestWhy }: {
   value: number; onChange: (v: number) => void; ctx?: number[]; source?: string; fullRam?: number | null; best?: number; bestWhy?: string;
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
+  const { settings, saveSettings } = useApp();
   const last = EFFORTS.length - 1;
   const king = last - 1;
   const hasCtx = !!ctx && ctx.length === EFFORTS.length;
@@ -307,6 +314,10 @@ export function EffortMenu({ value, onChange, ctx, source, fullRam, best, bestWh
             Context: <span className="text-ink">{kTok(ctx![value])} tokens</span>
             {value === last ? (fullRam ? ` (this model's full window; about ${fullRam} GB of it runs from system RAM, slower)` : " (this model's full window; fits on the GPU)")
               : value === king ? " (this model's best: all on the GPU)" : ` · King ${kTok(ctx![king])} · Max ${kTok(ctx![last])}`}</p>}
+          <label className="mt-2.5 flex cursor-pointer items-center gap-2 text-[11px] text-faint" title="Off (default): Low 4K, Medium 8K, High 16K, Extra 32K, then up to King. On: even steps from a quarter of King up to King. King is this model's best context either way; the Code tab always starts at 32K.">
+            <input type="checkbox" className="accent-[var(--color-gold)]" checked={!!settings.legacy_ladder}
+              onChange={async (e) => { await saveSettings({ legacy_ladder: e.target.checked }); reloadCtxTable(); }} />
+            Legacy slider <span className="opacity-70">(even steps from a quarter of King)</span></label>
           {best != null && bestWhy && (
             <div className="mt-2.5 flex gap-2 rounded-lg border border-sky-400/30 bg-sky-400/5 px-2.5 py-2 text-[11px] leading-snug text-mute">
               <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-sky-400" />

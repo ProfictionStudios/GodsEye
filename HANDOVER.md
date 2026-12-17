@@ -1,39 +1,35 @@
 # God's Eye: handover
 
-Written automatically 2026-12-17 12:52 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
+Written automatically 2026-12-17 13:08 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
 
 ## 1. Latest requests and result
 
-- **User** (2026-12-15 08:03 UTC): Yes, measure it
-- **User** (2026-12-15 08:25 UTC): i want the dot to reperesent which is best dot upt on king if med is beter then place it their like that i wanted each models and king is like max posible and best context size for that model on 3090 other context or optimel like low ,med hi ,xtra hi king then just unlock max for each
 - **User** (2026-12-15 10:55 UTC): Claude Code · Anthropic · 5s
 Claude Code failed: Failed to authenticate: OAuth session expired and could not be refreshed → Sign in to Claude Code again in its own app/terminal, then retry. i chose claude code getting this error
 - **User** (2026-12-17 07:05 UTC): in olama every model answers instently but in our ai it is not answering instently make it that fast
+- **User** (2026-12-17 07:34 UTC): why 4 ,8 k context is not available
+- **User** (2026-12-17 07:35 UTC): yes add a check box for on off lagasy slider and best is king
 
-**Claude's latest message** (2026-12-17 07:22 UTC):
+**Claude's latest message** (2026-12-17 07:38 UTC):
 
-> The changes are staged and the full test suite is running, about 8 minutes. I'll commit and push when it passes.
+> Staged; the full test suite is running. I'll commit and push when it passes.
 
 ## 2. State right now
 
-- **Backend** http://127.0.0.1:8700 is up. Jobs: 0 running, 0 queued.
+- **Backend** is not reachable (stopped or restarting). Start it with `E:\GodsEye\Launch GodsEye.bat`.
 - **Git** branch `main`. Uncommitted: 
 ```
  M HANDOVER.md
-M  backend/app/codeagent.py
 M  backend/app/config.py
-M  backend/app/jobs.py
 M  backend/app/main.py
-M  backend/app/qwen.py
 M  backend/app/routing.py
 M  backend/tests/test_context_ladder.py
-M  frontend/src/api.ts
 M  frontend/src/components/Chat.tsx
-M  frontend/src/components/CodePage.tsx
  m vendor/mesh2motion-app
 ```
 - **Last commits**
 ```
+52e91fd Chat answers start as fast as Ollama: no per-call delays, no reloads, warm-up, streamed King draft
 40862a9 Thinking slider dot = the level measured best per model; every model's thinking capped
 423dfb8 Thinking slider: a different context on every level, best-results marker, auto-switch on model pick
 9fde1e1 Thinking slider: context on every level, King = best, new Max = full window; pool context up to the model maximum
@@ -41,7 +37,6 @@ M  frontend/src/components/CodePage.tsx
 d7c983a Worker shares every GPU, one-click multi-GPU, King = context measured on the 3090
 c7648cc Run one model across the GPU pool (llama-server --rpc), usable from chat
 9f9b078 Real model names, King = each model's best context, GPU pool across PCs
-6c0b102 Redesign Batch 3: Geometry workspace (optimise stage, presets, automatic preset, viewer looks, TRELLIS geometry-only) + auto-updated HANDOVER.md
 ```
 - **Newest pipeline projects** (name, where it stands, id):
   - chest geometry-only (Batch 3 test): Optimise mesh: Waiting for approval (`f7c0ce2b82964656`)

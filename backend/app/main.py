@@ -198,6 +198,7 @@ class SettingsPatch(BaseModel):
     system_prompt: str | None = None
     num_ctx: int | None = None
     ram_context: bool | None = None   # "Use RAM when the GPU is full" (long memory spills into system RAM)
+    legacy_ladder: bool | None = None  # Thinking slider: even steps from a quarter of King (True) or 4K/8K/16K/32K ... King (False)
     show_thinking: bool | None = None
     temperature: float | None = None
     max_mode: bool | None = None

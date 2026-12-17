@@ -88,6 +88,7 @@ _defaults = {
     "auto_learn": True,  # extract durable facts from chats into memory + reuse liked answers as examples
     "combined": False,
     "ram_context": False,
+    "legacy_ladder": False,  # Thinking slider: False = Low 4K, Medium 8K, High 16K, Extra 32K ... King; True = even steps from a quarter of King
     "graphify_context": True,   # Code tab: build a Graphify code graph of each opened project (in God's Eye's cache) and give Demon the related slice   # long memory: when the memory length does not fit on the GPU, keep it and let Demon AI hold the rest in system RAM (slower)   # Combined mode: GPU + CPU + RAM + SSD together (part of the model in RAM, more headroom). Off = GPU only
     "cpu_threads": 0,    # 0 = Ollama default; otherwise CPU threads for the parts of a model that run on the CPU
     "gpu_share": 100,    # % of model layers kept on the GPU; the rest run on CPU + system RAM (saves VRAM, slower)
