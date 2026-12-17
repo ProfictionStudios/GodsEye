@@ -294,6 +294,11 @@ export default function CodePage() {
   const agentName = agent === "demon" ? "Demon" : cur?.name ?? agent;
   const model = cmodel && (!models.length || models.includes(cmodel)) ? cmodel : appModel;   // a folder's saved model may have been deleted since
   const ctxTable = useCtxTable();
+  useEffect(() => {   // warm-up: the Code agent's model is loaded at its context while you type
+    if (!model || page !== "code" || agent !== "demon" || !ctxTable[model]) return;
+    const t = window.setTimeout(() => { api.warmModel(model, effort, true).catch(() => {}); }, 700);
+    return () => window.clearTimeout(t);
+  }, [model, effort, page, agent, ctxTable]);
 
   const refreshChats = (r = root) => { if (r) codeApi.sessions(r).then(setChats).catch(() => {}); };
   const lastCtx = (ms: CMsg[]) => [...ms].reverse().find((m) => m.ctx)?.ctx ?? null;

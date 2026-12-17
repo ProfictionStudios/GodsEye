@@ -261,13 +261,11 @@ async def run(cid: str, model: str, settings: dict, user_text: str, it: str, fol
     from . import routing
     from .projectmemory import compiler, context as ctxman
     preset = ctxman.chosen(cid)
-    if preset:   # the chat's own context preset (FAST / BALANCED / PROJECT / EXTENDED) replaces the Thinking level's length
-        opts["num_ctx"] = ctxman.PRESETS[preset]["tokens"]
-    else:        # the Thinking level's share of this model's best context (King = the best, from the user's 3090 guide or own setting)
-        opts["num_ctx"], _ = await routing.effort_ctx(model, effort)
     await routing.make_room(model)   # one big Demon model on the GPU at a time
-    opts["num_ctx"], ctx_note = await routing.num_ctx_for(model, opts["num_ctx"], own=False,   # capped to what stays on the GPU,
-                                                          allow_ram=not preset and routing.is_full(effort))   # except Max
+    if preset:   # the chat's own context preset (FAST / BALANCED / PROJECT / EXTENDED) replaces the Thinking level's length
+        opts["num_ctx"], ctx_note = await routing.num_ctx_for(model, ctxman.PRESETS[preset]["tokens"], own=False)
+    else:        # the Thinking level's context; the loaded one is reused when big enough (no reload); up to King on the GPU only
+        opts["num_ctx"], ctx_note = await routing.chat_ctx(model, effort)
     if ctx_note:
         yield {"type": "status", "text": ctx_note[0].upper() + ctx_note[1:]}
     ctx_report = None
@@ -282,6 +280,7 @@ async def run(cid: str, model: str, settings: dict, user_text: str, it: str, fol
     except Exception as e:   # never lose the answer because of the compiler: fall back to the plain history, and say so
         ctx_report = {"error": f"{type(e).__name__}: {e}"[:300]}
         yield {"type": "status", "text": "Project memory could not be added to this request: " + ctx_report["error"]}
+    routing.ACTIVE["n"] += 1
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10)) as client:
             for rnd in range(eff["max_rounds"] + 1):
@@ -293,8 +292,7 @@ async def run(cid: str, model: str, settings: dict, user_text: str, it: str, fol
                     if kind == "token":
                         round_text += val
                         content += val
-                        if not eff["verify"]:
-                            yield {"type": "token", "text": val}
+                        yield {"type": "token", "text": val}   # the draft shows at once, also when review passes follow
                     elif kind == "thinking":
                         thinking += val
                         yield {"type": "thinking", "text": val}
@@ -336,9 +334,7 @@ async def run(cid: str, model: str, settings: dict, user_text: str, it: str, fol
                 async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10)) as c2:
                     async for kind, val in stream(c2, pay, v_cap):
                         if kind == "token":
-                            revised += val
-                            if last:
-                                yield {"type": "token", "text": val}
+                            revised += val   # not streamed: the visible draft is replaced by the final answer at the end
                         elif kind == "thinking":
                             thinking += val
                             yield {"type": "thinking", "text": val}
@@ -356,10 +352,12 @@ async def run(cid: str, model: str, settings: dict, user_text: str, it: str, fol
             content = draft
             yield {"type": "replace", "text": content}   # makes sure the UI shows the final text even if a review pass failed
     except (asyncio.CancelledError, GeneratorExit):
+        routing.ACTIVE["n"] = max(0, routing.ACTIVE["n"] - 1)
         db.add_message(cid, "assistant", content, {"model": model, "stopped": True, "intent": it, "tools": tools_used})
         raise
     except Exception as e:
         err = f"{type(e).__name__}: {e}"
+    routing.ACTIVE["n"] = max(0, routing.ACTIVE["n"] - 1)
     meta = {"model": model, "intent": it, "stats": stats, "seconds": round(time.time() - started, 1), "max_mode": bool(settings.get("max_mode")), "effort": max(0, min(len(EFFORTS) - 1, int(effort if effort is not None else 1)))}
     if ctx_report:
         meta["context"] = ctx_report

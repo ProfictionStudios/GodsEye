@@ -931,8 +931,7 @@ async def run(root: Path, prompt: str, history: list[dict], files: list[str], ed
     studio_on = studiotools.wanted(prompt, is_unity(root))
     S = setup(root, edit, effort, net, summary, mcp_schemas, cmds, studio_on)
     ec, unity, tools, ctx_max = S["ec"], S["unity"], S["tools"], S["ctx_max"]
-    ctx_max, _ = await routing.effort_ctx(model, effort, floor=32768)   # Thinking level's share of the model's best context, at least 32K
-    ctx_max, ctx_note = await routing.num_ctx_for(model, ctx_max, own=False, allow_ram=routing.is_full(effort))   # GPU only, except Max
+    ctx_max, ctx_note = await routing.chat_ctx(model, effort, floor=32768)   # level's context (>= 32K), loaded one reused; GPU only except Max
     if ctx_note:
         yield {"type": "tool", "name": "model", "summary": ctx_note, "path": None}
     rm = S["repomap"]
@@ -989,6 +988,7 @@ async def run(root: Path, prompt: str, history: list[dict], files: list[str], ed
         aid = approval_new(kind, detail)
         return aid
 
+    routing.ACTIVE["n"] += 1   # a warm-up never unloads the model while this answer runs
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10)) as client:
             for rnd in range(30):
@@ -1264,6 +1264,8 @@ async def run(root: Path, prompt: str, history: list[dict], files: list[str], ed
         raise
     except Exception as e:
         yield {"type": "error", "error": f"{type(e).__name__}: {e}"}
+    finally:
+        routing.ACTIVE["n"] = max(0, routing.ACTIVE["n"] - 1)
 
 
 COMPACT_PROMPT = ("Summarise the conversation so far so it can replace the full history. Keep: the user's goals, decisions made, files read or changed "

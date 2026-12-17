@@ -644,14 +644,19 @@ async def gpu_prepare(family: str):
     """Make room before a heavy model loads. Unloads (never kills) the other side's models."""
     prev = _gpu_family["v"]
     heavy = ("t2i", "edit", "3d", "video", "h3_image", "h3_video")   # h3_image: H3 text-to-image and edit share one loaded model
+    freed = False
     if family in heavy or family == "analysis_done":
         await services.ollama_unload_all()
+        freed = True
     if family == "llm" and prev not in (None, "llm"):
         await services.comfy_free()
+        freed = True
     elif family in heavy and prev != family:   # also on the first job after a restart: Davency may still hold another model
         await services.comfy_free()
+        freed = True
     _gpu_family["v"] = "llm" if family == "llm" else family
-    await asyncio.sleep(0.5)
+    if freed:   # give the driver a moment to release the memory; nothing to wait for when the GPU already belonged to the chat
+        await asyncio.sleep(0.5)
 
 
 async def ensure_comfy(j: dict):

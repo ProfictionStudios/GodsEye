@@ -496,6 +496,12 @@ export default function ChatView() {
     const b = bestLevel(model);
     if (b != null) setEffort(b);
   }, [activeId, model, ctxTable]);
+  // Warm-up: load the model at the context the next message will use while you type (Ollama reloads on every context change)
+  useEffect(() => {
+    if (!model || page !== "chat" || !(mode === "auto" || mode === "chat") || !ctxTable[model]) return;
+    const t = window.setTimeout(() => { api.warmModel(model, effort).catch(() => {}); }, 700);
+    return () => window.clearTimeout(t);
+  }, [model, effort, page, mode, ctxTable]);
   const [atts, setAtts] = useState<Att[]>([]);
   const [aspect, setAspect] = useState<string>(ui0.aspect ?? "1:1");
   const [count, setCount] = useState<number>(ui0.count ?? 1);

@@ -7,7 +7,7 @@
 - fit_ctx():   the longest context that keeps a model fully on the GPU, measured against free VRAM now.
 - make_room(): unloads other Demon models before a big one loads, so two large models never share the GPU.
 """
-import asyncio, json, math, os, re, time
+import asyncio, json, math, os, re, time, weakref
 from pathlib import Path
 import httpx
 from . import config as C, services
@@ -120,10 +120,24 @@ def _version(m: dict) -> float:
         return 0.0
 
 
+_clients: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+
+
+def http() -> httpx.AsyncClient:
+    """One reused HTTP client per event loop for Ollama and Davency status calls: opening a new one costs ~0.2 s each time."""
+    loop = asyncio.get_running_loop()
+    c = _clients.get(loop)
+    if c is None or c.is_closed:
+        c = httpx.AsyncClient(timeout=httpx.Timeout(30, connect=5))
+        _clients[loop] = c
+    return c
+
+
 async def catalog() -> list[dict]:
     """Installed models with capabilities, size, architecture, KV size per token and what is loaded now."""
     try:
-        async with httpx.AsyncClient(timeout=15) as c:
+        if True:
+            c = http()
             tags = (await c.get(f"{C.OLLAMA_URL}/api/tags")).json().get("models", [])
             ps = (await c.get(f"{C.OLLAMA_URL}/api/ps")).json().get("models", [])
             for t in tags:
@@ -190,8 +204,8 @@ async def vram_budget(cat: list[dict] | None = None) -> dict:
         pass
     comfy_torch = 0.0
     try:
-        async with httpx.AsyncClient(timeout=3) as c:
-            d = ((await c.get(f"{C.COMFY_URL}/system_stats")).json().get("devices") or [{}])[0]
+        if True:
+            d = ((await http().get(f"{C.COMFY_URL}/system_stats", timeout=3)).json().get("devices") or [{}])[0]
             comfy_torch = max(0.0, (d.get("torch_vram_total", 0) - d.get("torch_vram_free", 0)) / 2**30)   # freed before a chat (gpu_prepare)
     except httpx.HTTPError:
         pass
@@ -529,10 +543,11 @@ def max_ctx_with_ram(m: dict, budget_gb: float, ram_free_gb: float) -> int:
     return min(n, int(m["max_ctx"] or n))
 
 
-async def num_ctx_for(model: str, requested: int, own: bool = True, allow_ram: bool = False) -> tuple[int, str]:
+async def num_ctx_for(model: str, requested: int, own: bool = True, allow_ram: bool = False, gpu_only: bool = False) -> tuple[int, str]:
     """Context to request for a model: the per-model setting (if any, and own=True) or the request, never above the model's own
     maximum. own=False: the request already comes from the Thinking ladder (which starts from the per-model setting).
     allow_ram=True (the Max level): keep the window even when it does not fit the GPU, as with "Use RAM when the GPU is full".
+    gpu_only=True (levels up to King): always stay on the GPU, whatever the RAM setting (RAM makes replies much slower).
     GPU only (default): capped so model + KV cache stay on the GPU. With "Use RAM when the GPU is full" (ram_context) or Combined mode:
     the full context is kept and Demon AI (Ollama) places the part that does not fit in VRAM in system RAM, as long as free RAM
     (minus a reserve for Windows, Davency and Blender) can take it. Returns (num_ctx, note)."""
@@ -553,7 +568,7 @@ async def num_ctx_for(model: str, requested: int, own: bool = True, allow_ram: b
         budget = (await vram_budget(cat)).get("budget_gb") or 0   # already counts VRAM held by Demon models as available
     except Exception:
         return want, note
-    if s.get("combined") or s.get("ram_context") or allow_ram:
+    if (s.get("combined") or s.get("ram_context") or allow_ram) and not gpu_only:
         from . import sysmon
         r = sysmon.ram()
         ram_free = float(r.get("total_gb", 0)) - float(r.get("used_gb", 0))
@@ -588,13 +603,86 @@ async def reuse_ctx(model: str, need: int) -> int:
 async def make_room(model: str):
     """Unload every other Demon model (they would share the 24 GB and push part of a model onto the CPU)."""
     try:
-        async with httpx.AsyncClient(timeout=30) as c:
-            ps = (await c.get(f"{C.OLLAMA_URL}/api/ps")).json().get("models", [])
-            for p in ps:
-                if p["name"] != model:
-                    await c.post(f"{C.OLLAMA_URL}/api/generate", json={"model": p["name"], "keep_alive": 0})
+        c = http()
+        ps = (await c.get(f"{C.OLLAMA_URL}/api/ps")).json().get("models", [])
+        for p in ps:
+            if p["name"] != model:
+                await c.post(f"{C.OLLAMA_URL}/api/generate", json={"model": p["name"], "keep_alive": 0})
     except httpx.HTTPError:
         pass
+
+
+async def loaded_info(model: str) -> dict | None:
+    """{context, on_gpu} of this model if Ollama has it loaded now, else None."""
+    try:
+        ps = (await http().get(f"{C.OLLAMA_URL}/api/ps")).json().get("models", [])
+    except (httpx.HTTPError, ValueError):
+        return None
+    p = next((x for x in ps if x["name"] == model), None)
+    if not p:
+        return None
+    return {"context": int(p.get("context_length") or 0), "on_gpu": p.get("size_vram", 0) >= p.get("size", 0) - 2**26}
+
+
+async def chat_ctx(model: str, effort, floor: int = LADDER_FLOOR) -> tuple[int, str]:
+    """The context a chat or Code turn at this Thinking level uses, and a note for the user.
+    - Already loaded with at least that context, fully on the GPU: reuse it (Ollama reloads a model whenever num_ctx changes;
+      the context is only a ceiling, so a bigger one costs nothing).
+    - Otherwise the level's context, kept on the GPU (trimmed when other programs hold VRAM) for every level up to King;
+      Max is the one level that may put part of the model in system RAM."""
+    want, _ = await effort_ctx(model, effort, floor)
+    full = is_full(effort)
+    cur = await loaded_info(model)
+    if cur and cur["context"] >= want and (cur["on_gpu"] or full):
+        return cur["context"], ""
+    if cur and cur["on_gpu"]:
+        # Growing means a reload anyway. The room estimate has to guess what the loaded copy holds, and a guess that is a little
+        # low made Ollama hang for 5 minutes loading 94K where 88K was the real limit. So: keep a context that is nearly there,
+        # otherwise unload first and measure the free VRAM with nothing of this model loaded.
+        guess, _ = await num_ctx_for(model, want, own=False, allow_ram=full, gpu_only=not full)
+        if cur["context"] >= int(guess * 0.85):
+            return cur["context"], ""
+        await unload(model)
+    return await num_ctx_for(model, want, own=False, allow_ram=full, gpu_only=not full)
+
+
+ACTIVE = {"n": 0}   # chat / Code answers being generated now: a warm-up never unloads a model in use
+
+
+_warming: dict = {"key": None}
+
+
+async def warm(model: str, effort, floor: int = LADDER_FLOOR) -> dict:
+    """Load the model now at the context its next message will use, so that message starts at once."""
+    if ACTIVE["n"]:
+        return {"warmed": False, "why": "an answer is being generated"}
+    from . import jobs
+    if any(j["status"] == "running" and j["kind"] in ("image", "video", "model3d", "prompt3d", "retopo3d") for j in jobs._jobs.values()):
+        return {"warmed": False, "why": "a generation job is using the GPU"}
+    await make_room(model)
+    ctx, note = await chat_ctx(model, effort, floor)
+    cur = await loaded_info(model)
+    if cur and cur["context"] == ctx:
+        return {"warmed": True, "already": True, "ctx": ctx}
+    key = (model, ctx)
+    if _warming["key"] == key:
+        return {"warmed": True, "loading": True, "ctx": ctx}
+    _warming["key"] = key
+    await jobs.gpu_prepare("llm")
+
+    async def go():
+        try:
+            # one real token, not just a load: the first generation after a load also prepares the GPU kernels for this context
+            # (measured: 9.5 s for the first King answer after a load-only warm-up, 0.4 s once one token had been generated)
+            await http().post(f"{C.OLLAMA_URL}/api/generate", json={"model": model, "prompt": "Hi", "stream": False, "think": False,
+                                                                     "keep_alive": "10m", "options": {"num_ctx": int(ctx), "num_predict": 1}},
+                              timeout=600)
+        except httpx.HTTPError:
+            pass
+        finally:
+            _warming["key"] = None
+    asyncio.create_task(go())
+    return {"warmed": True, "loading": True, "ctx": ctx, "note": note}
 
 
 async def load(model: str, num_ctx: int, keep_alive: str = "30m") -> dict:
@@ -614,7 +702,8 @@ async def load(model: str, num_ctx: int, keep_alive: str = "30m") -> dict:
 
 
 async def unload(model: str) -> dict:
-    async with httpx.AsyncClient(timeout=60) as c:
+    if True:
+        c = http()
         await c.post(f"{C.OLLAMA_URL}/api/generate", json={"model": model, "keep_alive": 0})
         for _ in range(20):
             ps = (await c.get(f"{C.OLLAMA_URL}/api/ps")).json().get("models", [])

@@ -163,3 +163,60 @@ def test_dot_goes_to_the_measured_best_level_and_ties_go_to_the_faster_one(tmp_p
     assert "Medium 10/12" in why and "King 11/12" in why and "tie goes to the faster level" in why
     gemma = routing.recommend_why({"name": "gemma4:26b-a4b-it-mtp-q4_K_M", "caps": ["completion", "tools", "thinking"]}, 131072, 262144, "measured")
     assert gemma.startswith("Not measured yet: King by design")
+
+
+def test_loaded_context_is_reused_and_levels_up_to_king_stay_on_the_gpu(monkeypatch):
+    calls = []
+
+    async def want(model, effort, floor=8192):
+        return ({1: 36864, 6: 98304, 7: 262144}[effort], "measured")
+
+    async def ctx_for(model, requested, own=True, allow_ram=False, gpu_only=False):
+        calls.append((requested, allow_ram, gpu_only))
+        return requested, ""
+
+    loaded = {}
+
+    async def info(model):
+        return loaded.get(model)
+
+    monkeypatch.setattr(routing, "effort_ctx", want)
+    monkeypatch.setattr(routing, "num_ctx_for", ctx_for)
+    monkeypatch.setattr(routing, "loaded_info", info)
+    loaded["qwen3.8:27b"] = {"context": 98304, "on_gpu": True}
+    assert asyncio.run(routing.chat_ctx("qwen3.8:27b", 1)) == (98304, "") and calls == []      # bigger and on the GPU: no reload
+    loaded["qwen3.8:27b"] = {"context": 262144, "on_gpu": False}                              # Max left it partly in RAM
+    assert asyncio.run(routing.chat_ctx("qwen3.8:27b", 1))[0] == 36864 and calls[-1] == (36864, False, True)   # reload, GPU only
+    assert asyncio.run(routing.chat_ctx("qwen3.8:27b", 7))[0] == 262144                       # Max may keep using RAM
+    loaded.clear()
+    asyncio.run(routing.chat_ctx("qwen3.8:27b", 6))
+    assert calls[-1] == (98304, False, True)                                                  # King: GPU only, whatever the RAM setting
+    asyncio.run(routing.chat_ctx("qwen3.8:27b", 7))
+    assert calls[-1] == (262144, True, False)                                                 # Max: RAM allowed
+
+
+
+def test_growing_the_context_unloads_first_or_keeps_a_near_one(monkeypatch):
+    async def want(model, effort, floor=8192):
+        return (98304, "measured")
+
+    state = {"loaded": {"context": 88064, "on_gpu": True}, "unloaded": 0, "guess": 94208}
+
+    async def info(model):
+        return state["loaded"]
+
+    async def ctx_for(model, requested, own=True, allow_ram=False, gpu_only=False):
+        return (state["guess"] if state["loaded"] else 90112), ""
+
+    async def unload(model):
+        state["unloaded"] += 1
+        state["loaded"] = None
+        return {"unloaded": True}
+
+    monkeypatch.setattr(routing, "effort_ctx", want)
+    monkeypatch.setattr(routing, "loaded_info", info)
+    monkeypatch.setattr(routing, "num_ctx_for", ctx_for)
+    monkeypatch.setattr(routing, "unload", unload)
+    assert asyncio.run(routing.chat_ctx("qwen3.8:27b", 6)) == (88064, "") and state["unloaded"] == 0   # 88K vs 94K: not worth a reload
+    state.update(loaded={"context": 36864, "on_gpu": True}, guess=94208)
+    assert asyncio.run(routing.chat_ctx("qwen3.8:27b", 6))[0] == 90112 and state["unloaded"] == 1      # measured with the model unloaded

@@ -2654,9 +2654,23 @@ async def code_context(b: ContextIn):
     net = bool(C.get_settings().get("internet")) if b.web is None else b.web
     mx = None
     if b.model:   # the same length the Code turn will use: the Thinking level's share of this model's best context, capped to the GPU
-        mx, _ = await routing.effort_ctx(b.model, b.effort, floor=32768)
-        mx, _ = await routing.num_ctx_for(b.model, mx, own=False, allow_ram=routing.is_full(b.effort))
+        mx, _ = await routing.chat_ctx(b.model, b.effort, floor=32768)
     return await asyncio.to_thread(codeagent.breakdown, r, b.history, b.summary, b.prompt, b.edit, b.effort, net, b.mcp, b.cmds, mx)
+
+
+class WarmIn(BaseModel):
+    model: str
+    effort: int | None = 1
+    code: bool = False
+
+
+@app.post("/api/models/warm")
+async def models_warm(b: WarmIn):
+    """Load the model now at the context its next chat (or Code) message will use, so that message starts at once."""
+    try:
+        return await routing.warm(b.model, b.effort, 32768 if b.code else routing.LADDER_FLOOR)
+    except routing.RoutingError as e:
+        return {"warmed": False, "why": str(e)}
 
 
 @app.get("/api/models/context")

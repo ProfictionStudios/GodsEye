@@ -47,7 +47,7 @@ HOST, PORT = "127.0.0.1", 8700
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}", "127.0.0.1:5173", "localhost:5173"}
 ALLOWED_ORIGINS = {f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}", "http://127.0.0.1:5173", "http://localhost:5173"}
 
-OLLAMA_URL = "http://localhost:11434"
+OLLAMA_URL = "http://127.0.0.1:11434"   # not "localhost": on Windows that tries IPv6 first and costs ~0.3 s per connection
 COMFY_URL = "http://127.0.0.1:8188"
 COMFY_WS = "ws://127.0.0.1:8188"
 COMFY_SHARED = Path(r"C:\Users\akash\AppData\Local\Comfy-Desktop\ComfyUI-Shared")

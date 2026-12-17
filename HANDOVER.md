@@ -1,15 +1,16 @@
 # God's Eye: handover
 
-Written automatically 2026-12-15 16:12 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
+Written automatically 2026-12-17 12:52 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
 
 ## 1. Latest requests and result
 
-- **User** (2026-12-15 07:51 UTC): insted of medium autoswitch mest context for each models as well when i select the model  *(sent mid-turn)*
-- **User** (2026-12-15 07:55 UTC): the blue marker is best result of the model right ?
 - **User** (2026-12-15 08:03 UTC): Yes, measure it
 - **User** (2026-12-15 08:25 UTC): i want the dot to reperesent which is best dot upt on king if med is beter then place it their like that i wanted each models and king is like max posible and best context size for that model on 3090 other context or optimel like low ,med hi ,xtra hi king then just unlock max for each
+- **User** (2026-12-15 10:55 UTC): Claude Code · Anthropic · 5s
+Claude Code failed: Failed to authenticate: OAuth session expired and could not be refreshed → Sign in to Claude Code again in its own app/terminal, then retry. i chose claude code getting this error
+- **User** (2026-12-17 07:05 UTC): in olama every model answers instently but in our ai it is not answering instently make it that fast
 
-**Claude's latest message** (2026-12-15 10:42 UTC):
+**Claude's latest message** (2026-12-17 07:22 UTC):
 
 > The changes are staged and the full test suite is running, about 8 minutes. I'll commit and push when it passes.
 
@@ -19,14 +20,21 @@ Written automatically 2026-12-15 16:12 (a Claude Code Stop hook runs `scripts/up
 - **Git** branch `main`. Uncommitted: 
 ```
  M HANDOVER.md
-A  backend/app/level_results.json
+M  backend/app/codeagent.py
+M  backend/app/config.py
+M  backend/app/jobs.py
+M  backend/app/main.py
+M  backend/app/qwen.py
 M  backend/app/routing.py
 M  backend/tests/test_context_ladder.py
-M  backend/tests/test_think_policy.py
+M  frontend/src/api.ts
+M  frontend/src/components/Chat.tsx
+M  frontend/src/components/CodePage.tsx
  m vendor/mesh2motion-app
 ```
 - **Last commits**
 ```
+40862a9 Thinking slider dot = the level measured best per model; every model's thinking capped
 423dfb8 Thinking slider: a different context on every level, best-results marker, auto-switch on model pick
 9fde1e1 Thinking slider: context on every level, King = best, new Max = full window; pool context up to the model maximum
 446dca6 Thinking per model: gemma4 off, GLM capped with a no-thinking retry
@@ -34,7 +42,6 @@ d7c983a Worker shares every GPU, one-click multi-GPU, King = context measured on
 c7648cc Run one model across the GPU pool (llama-server --rpc), usable from chat
 9f9b078 Real model names, King = each model's best context, GPU pool across PCs
 6c0b102 Redesign Batch 3: Geometry workspace (optimise stage, presets, automatic preset, viewer looks, TRELLIS geometry-only) + auto-updated HANDOVER.md
-bf30106 Redesign Batch 2: New Model workspace, per-workspace AI agent, simplified 3D main screen
 ```
 - **Newest pipeline projects** (name, where it stands, id):
   - chest geometry-only (Batch 3 test): Optimise mesh: Waiting for approval (`f7c0ce2b82964656`)
