@@ -261,7 +261,9 @@ const MODE_HELP: Record<Mode, string> = {
 
 // Context per Thinking level for every installed model (King = the model's best context on this GPU). Loaded once, shared.
 type CtxRow = { best: number; source: string; ladder: number[]; code_ladder: number[]; full?: number; full_ram_gb?: number | null;
-  recommended?: number; recommended_why?: string };
+  recommended?: number; recommended_why?: string; ladders?: { new: number[]; legacy: number[] } };
+/** The chat's context per level for this model, in the chosen slider mode (both are sent up front: switching is instant). */
+export const chatLadder = (row: CtxRow | undefined, legacy: boolean) => row?.ladders?.[legacy ? "legacy" : "new"] ?? row?.ladder;
 let ctxCache: Promise<Record<string, CtxRow>> | null = null;
 export function useCtxTable() {
   const [t, setT] = useState<Record<string, CtxRow>>({});
@@ -278,12 +280,16 @@ export function useCtxTable() {
 }
 export function reloadCtxTable() { ctxCache = null; window.dispatchEvent(new Event("ge-ctx-reload")); }
 
-export function EffortMenu({ value, onChange, ctx, source, fullRam, best, bestWhy }: {
+export function EffortMenu({ value, onChange, ctx, source, fullRam, best, bestWhy, newLadder, legacyLadder }: {
   value: number; onChange: (v: number) => void; ctx?: number[]; source?: string; fullRam?: number | null; best?: number; bestWhy?: string;
+  newLadder?: number[]; legacyLadder?: number[];   // chat only: both slider modes, so the checkbox switches the sizes at once
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const { settings, saveSettings } = useApp();
+  const [legacy, setLegacy] = useState(!!settings.legacy_ladder);
+  useEffect(() => setLegacy(!!settings.legacy_ladder), [settings.legacy_ladder]);
+  ctx = legacyLadder && newLadder ? (legacy ? legacyLadder : newLadder) : ctx;
   const last = EFFORTS.length - 1;
   const king = last - 1;
   const hasCtx = !!ctx && ctx.length === EFFORTS.length;
@@ -314,10 +320,11 @@ export function EffortMenu({ value, onChange, ctx, source, fullRam, best, bestWh
             Context: <span className="text-ink">{kTok(ctx![value])} tokens</span>
             {value === last ? (fullRam ? ` (this model's full window; about ${fullRam} GB of it runs from system RAM, slower)` : " (this model's full window; fits on the GPU)")
               : value === king ? " (this model's best: all on the GPU)" : ` · King ${kTok(ctx![king])} · Max ${kTok(ctx![last])}`}</p>}
-          <label className="mt-2.5 flex cursor-pointer items-center gap-2 text-[11px] text-faint" title="Off (default): Low 4K, Medium 8K, High 16K, Extra 32K, then up to King. On: even steps from a quarter of King up to King. King is this model's best context either way; the Code tab always starts at 32K.">
-            <input type="checkbox" className="accent-[var(--color-gold)]" checked={!!settings.legacy_ladder}
-              onChange={async (e) => { await saveSettings({ legacy_ladder: e.target.checked }); reloadCtxTable(); }} />
-            Legacy slider <span className="opacity-70">(even steps from a quarter of King)</span></label>
+          <label className="mt-2.5 flex cursor-pointer items-start gap-2 text-[11px] text-faint" title="King is this model's best context either way; the Code tab always starts at 32K.">
+            <input type="checkbox" className="mt-0.5 accent-[var(--color-gold)]" checked={legacy}
+              onChange={(e) => { const v = e.target.checked; setLegacy(v); saveSettings({ legacy_ladder: v }).then(reloadCtxTable).catch(() => setLegacy(!v)); }} />
+            <span>Legacy steps: {legacy ? <span className="text-mute">on. Low starts at a quarter of King{hasCtx ? ` (${kTok(ctx![0])})` : ""}. Untick for Low 4K, Medium 8K, High 16K, Extra 32K.</span>
+              : <span className="text-mute">off. Low 4K, Medium 8K, High 16K, Extra 32K, then up to King. Tick to start at a quarter of King instead.</span>}</span></label>
           {best != null && bestWhy && (
             <div className="mt-2.5 flex gap-2 rounded-lg border border-sky-400/30 bg-sky-400/5 px-2.5 py-2 text-[11px] leading-snug text-mute">
               <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-sky-400" />
@@ -757,7 +764,8 @@ export default function ChatView() {
               )}
               <div className="ml-auto flex items-center gap-2">
                 {uploading && <span className="text-[11px] text-faint">uploading…</span>}
-                {(mode === "auto" || mode === "chat") && <EffortMenu value={effort} onChange={pickEffort} ctx={ctxTable[model]?.ladder} source={ctxTable[model]?.source} fullRam={ctxTable[model]?.full_ram_gb}
+                {(mode === "auto" || mode === "chat") && <EffortMenu value={effort} onChange={pickEffort} ctx={chatLadder(ctxTable[model], !!settings.legacy_ladder)} source={ctxTable[model]?.source} fullRam={ctxTable[model]?.full_ram_gb}
+                  newLadder={ctxTable[model]?.ladders?.new} legacyLadder={ctxTable[model]?.ladders?.legacy}
                   best={ctxTable[model]?.recommended} bestWhy={ctxTable[model]?.recommended_why} />}
                 <OptionsMenu models={models} model={model} setModel={pickModel} agentList={agentList} target={target} pickTarget={pickTarget} agentCtx={agentCtx} setAgentCtx={setAgentCtx} />
                 {busy ? (

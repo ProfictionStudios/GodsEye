@@ -1,6 +1,6 @@
 # God's Eye: handover
 
-Written automatically 2026-12-17 13:08 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
+Written automatically 2026-12-17 13:17 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
 
 ## 1. Latest requests and result
 
@@ -10,25 +10,37 @@ Claude Code failed: Failed to authenticate: OAuth session expired and could not 
 - **User** (2026-12-17 07:34 UTC): why 4 ,8 k context is not available
 - **User** (2026-12-17 07:35 UTC): yes add a check box for on off lagasy slider and best is king
 
-**Claude's latest message** (2026-12-17 07:38 UTC):
+**Claude's latest message** (2026-12-17 07:47 UTC):
 
-> Staged; the full test suite is running. I'll commit and push when it passes.
+> The Thinking slider now starts at 4K and 8K, and a "Legacy slider" checkbox in the menu switches back to the old steps. I tested both in the app; the change is pushed and all 307 backend tests pass.
+> 
+> **New slider (the default):**
+> 
+> | | Low | Med | High | Extra | Deep | Ultra | King | Max |
+> |---|---|---|---|---|---|---|---|---|
+> | qwen3.8 | 4K | 8K | 16K | 32K | 46K | 66K | **96K** | 256K |
+> | qwen3-coder | 4K | 8K | 16K | 32K | 43K | 58K | **80K** | 256K |
+> | gemma4 | 4K | 8K | 16K | 32K | 50K | 80K | **128K** | 256K |
+> 
+> **Legacy slider:** tick it at the bottom of the Thinking menu and you get the old even steps, for example 24K, 36K, 48K, 60K, 72K, 84K, then King 96K for qwen3.8.
+> 
+> **What stays the same:**
+> - King is still the model's best context in both modes.
+> - The blue dot still marks each model's measured best level. qwen3-coder's and gpt-oss's dot is on Medium, so for them it now means 8K.
+> - The Code tab still starts at 32K, because it reads files.
+> 
+> At 4K or 8K the model sees only the last few exchanges of a chat. Older messages are summarized into project memory, so for long conversations or pasted documents, pick a higher level.
 
 ## 2. State right now
 
-- **Backend** is not reachable (stopped or restarting). Start it with `E:\GodsEye\Launch GodsEye.bat`.
+- **Backend** http://127.0.0.1:8700 is up. Jobs: 0 running, 0 queued.
 - **Git** branch `main`. Uncommitted: 
 ```
- M HANDOVER.md
-M  backend/app/config.py
-M  backend/app/main.py
-M  backend/app/routing.py
-M  backend/tests/test_context_ladder.py
-M  frontend/src/components/Chat.tsx
  m vendor/mesh2motion-app
 ```
 - **Last commits**
 ```
+8553248 Thinking slider starts at 4K/8K; "Legacy slider" checkbox for the old even steps
 52e91fd Chat answers start as fast as Ollama: no per-call delays, no reloads, warm-up, streamed King draft
 40862a9 Thinking slider dot = the level measured best per model; every model's thinking capped
 423dfb8 Thinking slider: a different context on every level, best-results marker, auto-switch on model pick
@@ -36,7 +48,6 @@ M  frontend/src/components/Chat.tsx
 446dca6 Thinking per model: gemma4 off, GLM capped with a no-thinking retry
 d7c983a Worker shares every GPU, one-click multi-GPU, King = context measured on the 3090
 c7648cc Run one model across the GPU pool (llama-server --rpc), usable from chat
-9f9b078 Real model names, King = each model's best context, GPU pool across PCs
 ```
 - **Newest pipeline projects** (name, where it stands, id):
   - chest geometry-only (Batch 3 test): Optimise mesh: Waiting for approval (`f7c0ce2b82964656`)

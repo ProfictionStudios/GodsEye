@@ -98,7 +98,7 @@ export const api = {
   modelsRouting: () => j<RoutingTable>("/api/models/routing"),
   // load the model now at the context the next message will use (background; never while an answer is being generated)
   warmModel: (model: string, effort: number, code = false) => post<{ warmed: boolean; ctx?: number; why?: string }>("/api/models/warm", { model, effort, code }),
-  modelsContext: () => j<{ levels: string[]; models: Record<string, { best: number; source: string; ladder: number[]; code_ladder: number[]; max_ctx?: number; full?: number; full_ram_gb?: number | null; recommended?: number; recommended_why?: string }> }>("/api/models/context"),
+  modelsContext: () => j<{ levels: string[]; models: Record<string, { best: number; source: string; ladder: number[]; code_ladder: number[]; max_ctx?: number; full?: number; full_ram_gb?: number | null; recommended?: number; recommended_why?: string; ladders?: { new: number[]; legacy: number[] } }> }>("/api/models/context"),
   ollamaLoad: (model: string, num_ctx?: number) => post<any>("/api/ollama/load", { model, num_ctx }),
   ollamaUnload: (model: string) => post<any>("/api/ollama/unload", { model }),
   comfyDeep: () => j<Service>("/api/services/comfyui"),

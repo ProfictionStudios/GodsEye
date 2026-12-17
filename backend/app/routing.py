@@ -425,6 +425,7 @@ async def context_table() -> dict:
         full = int(m.get("max_ctx") or best)
         over = round(need_gb(m, full) - card, 1) if (m.get("kv_per_token") and card) else None   # GB of the full window beyond the GPU
         out[m["name"]] = {"best": best, "source": src, "ladder": ladder(best, full=full), "code_ladder": ladder(best, 32768, full),
+                          "ladders": {"new": ladder(best, full=full, legacy=False), "legacy": ladder(best, full=full, legacy=True)},
                           "max_ctx": m.get("max_ctx"), "need_gb_at_best": round(need_gb(m, best), 2) if m.get("kv_per_token") else None,
                           "full": full, "full_ram_gb": max(0.0, over) if over is not None else None,
                           "recommended": (best_level(m["name"]) or (KING_LEVEL,))[0], "recommended_measured": bool(best_level(m["name"])),
