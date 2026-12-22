@@ -170,13 +170,14 @@ TOOLS = [
      "license": "Apache-2.0", "page": "https://github.com/google-gemini/gemini-cli", "method": "npm", "npm": "@google/gemini-cli", "detect": d_npm_global("@google/gemini-cli", "gemini")},
 ]
 
-OLLAMA_MODELS = [   # the models God's Eye was benchmarked with (docs/AGENT-PLATFORM.md)
-    ("qwen3.6:27b", 16.5, "Best measured coding model (coding 100)."),
-    ("qwen3.8:27b", 16.5, "Best measured reasoning model; quality checks and CAD specs."),
-    ("qwen3.6:35b", 21.1, "MoE: fastest (158 tokens/s), long memory."),
-    ("qwen3.5:9b", 6.1, "Small and fast main assistant."),
-    ("qwen3.5:27b", 16.3, "Writing and summaries."),
-    ("qwen3-embedding:0.6b", 0.6, "Vector search for memory and retrieval."),
+OLLAMA_MODELS = [   # the model set since 15 Dec 2026, with the overall score each got in God's Eye's own benchmark (Settings > Model Registry)
+    ("qwen3.8:27b", 16.5, "Reasoning, quality checks and CAD specs; sees images (benchmark 90.4)."),
+    ("gemma4:26b-a4b-it-mtp-q4_K_M", 17.4, "MoE with thinking and vision (benchmark 87.5)."),
+    ("gpt-oss:20b", 12.8, "Thinking and tool use (benchmark 85.4)."),
+    ("qwen3-coder:30b", 17.3, "Code (benchmark 84.4)."),
+    ("glm-4.7-flash:latest", 17.7, "Thinking and tool use (benchmark 76.0)."),
+    ("qwen3.5:4b", 3.1, "Small and fast, sees images (benchmark 93.8)."),
+    ("llama3.2:latest", 1.9, "Tiny and fastest, for quick drafts (benchmark 67.7)."),
 ]
 
 
