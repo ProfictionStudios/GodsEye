@@ -1,53 +1,54 @@
 # God's Eye: handover
 
-Written automatically 2026-12-17 13:17 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
+Written automatically 2026-12-22 12:55 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
 
 ## 1. Latest requests and result
 
-- **User** (2026-12-15 10:55 UTC): Claude Code · Anthropic · 5s
-Claude Code failed: Failed to authenticate: OAuth session expired and could not be refreshed → Sign in to Claude Code again in its own app/terminal, then retry. i chose claude code getting this error
-- **User** (2026-12-17 07:05 UTC): in olama every model answers instently but in our ai it is not answering instently make it that fast
-- **User** (2026-12-17 07:34 UTC): why 4 ,8 k context is not available
-- **User** (2026-12-17 07:35 UTC): yes add a check box for on off lagasy slider and best is king
+- **User** (2026-11-22 10:38 UTC): can you reopened the acount again so i can sign in
+- **User** (2026-11-22 10:38 UTC): Signed in
+- **User** (2026-11-22 10:43 UTC): make this as a exe as a hornes like open claw etc as well it should work in both web and exe when i open in setup it hould download every thing which is require for testing my meachine have every thing already so just check and say it is their else download
+- **User** (2026-11-22 10:46 UTC): also i want a just generate model with image button processing my model is bad but previously it was fine  *(sent mid-turn)*
 
-**Claude's latest message** (2026-12-17 07:47 UTC):
+**Claude's latest message** (2026-12-22 07:25 UTC):
 
-> The Thinking slider now starts at 4K and 8K, and a "Legacy slider" checkbox in the menu switches back to the old steps. I tested both in the app; the change is pushed and all 307 backend tests pass.
+> The EXEs are ready to publish, but the GitHub CLI needs a one-time sign-in from you first. Git's saved sign-in only covers pushing; creating a release needs the GitHub CLI, which I've installed.
 > 
-> **New slider (the default):**
+> In the [GitHub CLI sign-in](#terminal/c3) terminal tab:
 > 
-> | | Low | Med | High | Extra | Deep | Ultra | King | Max |
-> |---|---|---|---|---|---|---|---|---|
-> | qwen3.8 | 4K | 8K | 16K | 32K | 46K | 66K | **96K** | 256K |
-> | qwen3-coder | 4K | 8K | 16K | 32K | 43K | 58K | **80K** | 256K |
-> | gemma4 | 4K | 8K | 16K | 32K | 50K | 80K | **128K** | 256K |
+> 1. It asks how to proceed. Use the arrow keys to pick **"Continue without it (you manage Git credentials yourself)"** and press Enter. That leaves your current Git sign-in exactly as it is, and pushing keeps working.
+> 2. It shows a one-time code. Press Enter, and GitHub opens in your browser.
+> 3. Enter the code there and click **Authorize**.
 > 
-> **Legacy slider:** tick it at the bottom of the Thinking menu and you get the old even steps, for example 24K, 36K, 48K, 60K, 72K, 84K, then King 96K for qwen3.8.
+> **What will be published once you're signed in:**
+> - **Files:** `GodsEye.exe` (15.6 MB) and `GodsEye-Setup.exe` (26.7 MB), rebuilt today from the current code.
+> - **Release notes:** what each EXE does and their SHA-256 checksums. Also a note that Windows SmartScreen will warn on first run, because the EXEs aren't code-signed.
 > 
-> **What stays the same:**
-> - King is still the model's best context in both modes.
-> - The blue dot still marks each model's measured best level. qwen3-coder's and gpt-oss's dot is on Medium, so for them it now means 8K.
-> - The Code tab still starts at 32K, because it reads files.
+> **A fix I made first:** the setup's list of Ollama models was still November's. On a new PC it would have offered about 60 GB of models you no longer use (qwen3.6, qwen3.5:9b/27b, qwen3-embedding). It now lists your seven current models: qwen3.8, gemma4, gpt-oss, qwen3-coder, glm-4.7-flash, qwen3.5:4b and llama3.2. I committed and pushed that as `ea9e739`. The setup reads this list from the backend at run time, so the EXE didn't need changing for it. On this PC the setup now finds 35 components; it reports two as missing:
+> - **Unity Hub:** its folder in Program Files is empty, so it looks uninstalled.
+> - **Gemini CLI:** optional and not ticked.
 > 
-> At 4K or 8K the model sees only the last few exchanges of a chat. Older messages are summarized into project memory, so for long conversations or pasted documents, pick a higher level.
+> Have you finished signing in, or did something go wrong?
 
 ## 2. State right now
 
 - **Backend** http://127.0.0.1:8700 is up. Jobs: 0 running, 0 queued.
 - **Git** branch `main`. Uncommitted: 
 ```
+ M HANDOVER.md
+ M backend/app/routing.py
+ M backend/tests/test_routing.py
  m vendor/mesh2motion-app
 ```
 - **Last commits**
 ```
+ea9e739 Dependencies list: the Ollama models in use since 15 Dec
+262a38f Legacy slider checkbox switches the sizes instantly and says what each state gives
 8553248 Thinking slider starts at 4K/8K; "Legacy slider" checkbox for the old even steps
 52e91fd Chat answers start as fast as Ollama: no per-call delays, no reloads, warm-up, streamed King draft
 40862a9 Thinking slider dot = the level measured best per model; every model's thinking capped
 423dfb8 Thinking slider: a different context on every level, best-results marker, auto-switch on model pick
 9fde1e1 Thinking slider: context on every level, King = best, new Max = full window; pool context up to the model maximum
 446dca6 Thinking per model: gemma4 off, GLM capped with a no-thinking retry
-d7c983a Worker shares every GPU, one-click multi-GPU, King = context measured on the 3090
-c7648cc Run one model across the GPU pool (llama-server --rpc), usable from chat
 ```
 - **Newest pipeline projects** (name, where it stands, id):
   - chest geometry-only (Batch 3 test): Optimise mesh: Waiting for approval (`f7c0ce2b82964656`)

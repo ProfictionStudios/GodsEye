@@ -81,3 +81,10 @@ def test_measured_models_follow_the_benchmark_not_version_numbers(settings):
     assert pick("chat", cat)["model"] == "qwen3.8:27b"        # GLM's "4.7" no longer beats Qwen's "3.8"
     assert pick("code", cat)["model"] == "qwen3-coder:30b"    # the only model with 6/6 coding
     assert "benchmark" in pick("chat", cat)["why"]
+
+
+def test_chat_prefers_the_responsive_model_vision_keeps_the_strongest(settings):
+    gemma = model("gemma4:26b-a4b-it-mtp-q4_K_M", ["completion", "tools", "vision", "thinking"], size=17.4, kv=10880, version=4, params=25.2, moe=True)
+    qwen = model("qwen3.8:27b", ["completion", "tools", "vision", "thinking"], size=16.5, kv=34816, version=3.8, params=27.3)
+    assert pick("chat", [qwen, gemma])["model"] == "gemma4:26b-a4b-it-mtp-q4_K_M"   # ~2x faster, nearly the same quality
+    assert pick("vision", [qwen, gemma])["model"] == "qwen3.8:27b"                   # overall quality ranking for the rest

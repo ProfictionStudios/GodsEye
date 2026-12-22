@@ -447,6 +447,9 @@ def pinned(task: str) -> str:
 RANK = {
     "*": ["qwen3.8:27b", "gemma4:26b-a4b-it-mtp-q4_K_M", "qwen3-coder:30b", "gpt-oss:20b", "qwen3.5:4b", "glm-4.7-flash:latest", "llama3.2:latest"],
     "code": ["qwen3-coder:30b", "qwen3.8:27b", "gpt-oss:20b", "gemma4:26b-a4b-it-mtp-q4_K_M", "qwen3.5:4b", "glm-4.7-flash:latest", "llama3.2:latest"],
+    # chat: responsive first (user, 22 Dec 2026). gemma4 writes ~160 tok/s against qwen3.8's ~80, at nearly the same quality
+    # (report: 2nd overall; level test 12/12 at King, 11/12 at Medium).
+    "chat": ["gemma4:26b-a4b-it-mtp-q4_K_M", "qwen3.8:27b", "qwen3-coder:30b", "gpt-oss:20b", "qwen3.5:4b", "glm-4.7-flash:latest", "llama3.2:latest"],
 }
 
 
