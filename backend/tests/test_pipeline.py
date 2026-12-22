@@ -855,6 +855,13 @@ def test_generate_textures_bakes_onto_the_approved_uvs_and_regenerating_changes_
     assert v1["kind"] == "texture_set" and v1["inputs"] == [hd["id"], uv["id"]] and v1["settings"]["source"] == hd["id"]
     assert tr["geometry_and_uvs_unchanged"] and tr["texture_size"] == 512 and tr["map_checks"]["unbaked_colour_area"] <= 0.02
     assert tr["source_colours"] == "material colours" and tr["colours_from"] == "the generated model's own colours"   # auto: its own
+    # Batch 5 (#63): every map's empty space is padded from its neighbours, so mipmaps never mix black / glossy texels into the islands
+    fx = tr["fix"]
+    assert "error" not in fx and 0 < fx["padded_share"] < 1 and {"base_color.png", "normal.png"} <= set(fx["padded_maps"]), fx
+    from PIL import Image
+    import numpy as np
+    base = np.asarray(Image.open(store.file_path(v1, "map:base_color")).convert("RGB"), dtype=np.float32)
+    assert (base.max(axis=2) < 3).mean() < 0.01                                          # (almost) no pure-black texels left
     roles = {f["role"] for f in v1["files"]}
     assert {"mesh", "map:base_color", "map:normal", "render_front", "render_right", "render_back", "render_left"} <= roles
     checks = store.validations(v1["id"])[-1]["checks"]

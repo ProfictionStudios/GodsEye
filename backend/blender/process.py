@@ -5483,9 +5483,15 @@ def _texel_positions(o, res):
 
 
 def _seam_mismatch(o, img, res=512):
+    if res >= img.size[0]:
+        px = _full_pixels(img)[..., :3]
+        return _seam_mismatch_px(o, px, img.size[0])
+    return _seam_mismatch_px(o, _small_pixels(img, res)[..., :3], res)
+
+
+def _seam_mismatch_px(o, px, res):
     """Colour difference across UV seams: for every 3D edge whose two faces sit in different UV places, the colour on each side at the
     edge's middle (mean absolute RGB difference, 0-1). Low = seams invisible."""
-    px = _small_pixels(img, res)[..., :3]
     bm = bmesh.new(); bm.from_mesh(o.data)
     # a mesh read from GLB is split along its UV seams: weld positions (UVs stay on the corners) so a seam is an edge with two faces
     vco = np.array([v.co[:] for v in bm.verts]) if bm.verts else np.zeros((1, 3))
@@ -5513,6 +5519,128 @@ def _seam_mismatch(o, img, res=512):
         return {"seam_edges": 0}
     d = np.array(diffs)
     return {"seam_edges": len(d), "mean_difference": round(float(d.mean()), 4), "p95_difference": round(float(np.quantile(d, 0.95)), 4)}
+
+
+# ---------------------------------------------------------------- texture fixing (redesign Batch 5, issue #63)
+def _img_px(img):
+    """Pixels of a Blender image as (h, w, 4) float32, rows bottom-up."""
+    w, h = img.size
+    a = np.empty(w * h * 4, dtype=np.float32)
+    img.pixels.foreach_get(a)
+    return a.reshape(h, w, 4)
+
+
+def _uv_valid_mask(o, res, grow=2):
+    """Texels covered by the UV islands of o at res x res (rows bottom-up), grown by `grow` texels so the bake's edge texels count."""
+    uvs, A, B, Cc, _ = _uv_tris(o)
+    m = _uv_coverage(uvs, A, B, Cc, res) > 0
+    for _ in range(grow):
+        g = m.copy()
+        g[1:, :] |= m[:-1, :]; g[:-1, :] |= m[1:, :]; g[:, 1:] |= m[:, :-1]; g[:, :-1] |= m[:, 1:]
+        m = g
+    return m
+
+
+def push_pull_fill(img, valid):
+    """Fill the texels outside `valid` from their surroundings: an image pyramid of valid-weighted averages (push), then each empty
+    texel takes the value of the coarsest level's estimate refined level by level (pull). Valid texels are returned unchanged."""
+    c = img * valid[..., None]
+    w = valid.astype(np.float32)
+    levels = []
+    while min(c.shape[:2]) > 1:
+        levels.append((c, w))
+        h2, w2 = c.shape[0] // 2 * 2, c.shape[1] // 2 * 2
+        c = c[:h2:2, :w2:2] + c[1:h2:2, :w2:2] + c[:h2:2, 1:w2:2] + c[1:h2:2, 1:w2:2]
+        w = w[:h2:2, :w2:2] + w[1:h2:2, :w2:2] + w[:h2:2, 1:w2:2] + w[1:h2:2, 1:w2:2]
+    col = c / np.maximum(w, 1e-8)[..., None]
+    for cl, wl in reversed(levels):
+        cur = cl / np.maximum(wl, 1e-8)[..., None]
+        up = np.repeat(np.repeat(col, 2, axis=0), 2, axis=1)
+        if up.shape[0] < cur.shape[0] or up.shape[1] < cur.shape[1]:
+            up = np.pad(up, ((0, cur.shape[0] - up.shape[0]), (0, cur.shape[1] - up.shape[1]), (0, 0)), mode="edge")
+        up = up[:cur.shape[0], :cur.shape[1]]
+        col = np.where((wl > 0)[..., None], cur, up)
+    return np.where(valid[..., None], img, col)
+
+
+def pad_image(img, valid, normal=False):
+    """Push-pull padding of a Blender image in place (memory and its file). Returns the padded share of the texture."""
+    px = _img_px(img)
+    if px.shape[:2] != valid.shape:
+        return None
+    out = push_pull_fill(px[..., :3], valid)
+    if normal:   # averaged normals are shorter than 1: re-normalise the filled texels
+        nv = out * 2.0 - 1.0
+        nv /= np.maximum(np.linalg.norm(nv, axis=2, keepdims=True), 1e-6)
+        out = np.where(valid[..., None], out, nv * 0.5 + 0.5)
+    px[..., :3] = out
+    img.pixels.foreach_set(px.ravel())
+    if img.filepath_raw:
+        img.save()
+    return round(float(1.0 - valid.mean()), 4)
+
+
+def _seam_pairs(o, res):
+    """Texel positions along both sides of every UV seam: (P1, P2) arrays of matching points (x, y in texels, rows bottom-up)."""
+    bm = bmesh.new(); bm.from_mesh(o.data)
+    vco = np.array([v.co[:] for v in bm.verts]) if bm.verts else np.zeros((1, 3))
+    bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=max(float(np.linalg.norm(np.ptp(vco, axis=0))) * 1e-7, 1e-9))
+    uvl = bm.loops.layers.uv.active
+    p1, p2 = [], []
+    if uvl is not None:
+        for e in bm.edges:
+            lf = e.link_loops
+            if len(lf) != 2:
+                continue
+            l1, l2 = lf
+            a1, b1 = np.array(l1[uvl].uv[:]), np.array(l1.link_loop_next[uvl].uv[:])
+            a2, b2 = np.array(l2[uvl].uv[:]), np.array(l2.link_loop_next[uvl].uv[:])
+            if np.linalg.norm(a1 - b2) < 1e-6 and np.linalg.norm(b1 - a2) < 1e-6:
+                continue                                      # the same place in UV space: not a seam
+            k = max(2, int(max(np.linalg.norm(b1 - a1), np.linalg.norm(a2 - b2)) * res) + 1)
+            t = np.linspace(0.0, 1.0, k)[:, None]
+            p1.append((a1 + t * (b1 - a1)) * res)            # a1 meets b2 and b1 meets a2 (the loops run opposite ways)
+            p2.append((b2 + t * (a2 - b2)) * res)
+    bm.free()
+    if not p1:
+        return None, None
+    return np.concatenate(p1), np.concatenate(p2)
+
+
+def _bilinear(px, P):
+    h, w = px.shape[:2]
+    x = np.clip(P[:, 0] - 0.5, 0, w - 1.001); y = np.clip(P[:, 1] - 0.5, 0, h - 1.001)
+    x0, y0 = x.astype(np.int64), y.astype(np.int64); fx, fy = (x - x0)[:, None], (y - y0)[:, None]
+    return (px[y0, x0] * (1 - fx) * (1 - fy) + px[y0, x0 + 1] * fx * (1 - fy) + px[y0 + 1, x0] * (1 - fx) * fy + px[y0 + 1, x0 + 1] * fx * fy)
+
+
+def seam_blend(o, img, radius=6):
+    """Pull the colour on both sides of every UV seam to their mean, fading linearly to nothing `radius` texels into each island.
+    Returns how many seam points were blended."""
+    px = _img_px(img)
+    h, w = px.shape[:2]
+    P1, P2 = _seam_pairs(o, w)
+    if P1 is None:
+        return 0
+    c1, c2 = _bilinear(px[..., :3], P1), _bilinear(px[..., :3], P2)
+    mean = (c1 + c2) / 2
+    acc = np.zeros((h, w, 3), dtype=np.float64)
+    wsum = np.zeros((h, w), dtype=np.float64)
+    for P, D in ((P1, mean - c1), (P2, mean - c2)):
+        cx, cy = P[:, 0].astype(np.int64), P[:, 1].astype(np.int64)
+        for dy in range(-radius, radius + 1):
+            for dx in range(-radius, radius + 1):
+                wt = 1.0 - (dx * dx + dy * dy) ** 0.5 / (radius + 1)
+                if wt <= 0:
+                    continue
+                x, y = np.clip(cx + dx, 0, w - 1), np.clip(cy + dy, 0, h - 1)
+                np.add.at(acc, (y, x), D * wt)
+                np.add.at(wsum, (y, x), wt)
+    px[..., :3] = np.clip(px[..., :3] + (acc / np.maximum(wsum, 1.0)[..., None]).astype(np.float32), 0.0, 1.0)
+    img.pixels.foreach_set(px.ravel())
+    if img.filepath_raw:
+        img.save()
+    return int(len(P1))
 
 
 def run_texture_bake(src, target, out_dir, cfg_path):
@@ -5648,6 +5776,40 @@ def run_texture_bake(src, target, out_dir, cfg_path):
     for e in wire_pbr(nt, bsdf, pbr, tex, out_dir, {}):
         textures.append({"file": e["file"], "role": "+".join(e.get("roles") or []) or "orm", "size": e.get("size")})
     rep["bake"] = {"device": device, "seconds": round(time.time() - tb, 1)}
+    # texture fixing (redesign Batch 5, #63): seam blend on the colour, then push-pull padding of every map's empty space
+    if cfg.get("fix", True):
+        tf = time.time()
+        fix = {}
+        try:
+            if cfg.get("seam_blend"):
+                # off by default. Measured on the rock chest at 4096: seams were already continuous at full resolution (p95 colour
+                # difference 0.017); the 0.135 of the 512 px check came from the downscale mixing in empty texels and neighbouring
+                # islands (cause 1, fixed by the padding below). The blend made the full-resolution p95 slightly worse (0.022).
+                fix["seams_before_full_res"] = _seam_mismatch(tgt, base_img, tex)
+                radius = int(cfg.get("seam_radius") or max(6, round(6 * tex / 1024)))
+                fix["seam_radius_texels"] = radius
+                fix["seam_points_blended"] = seam_blend(tgt, base_img, radius)
+            valid = _uv_valid_mask(tgt, tex)
+            padded = {}
+            for n in nt.nodes:
+                if n.type == "TEX_IMAGE" and n.image and tuple(n.image.size) == (tex, tex):
+                    padded[os.path.basename(n.image.filepath_raw) or n.image.name] = pad_image(n.image, valid, normal=(n.image == nimg))
+            tdir = os.path.join(out_dir, "textures")
+            for f in sorted(os.listdir(tdir)):                 # the separate channel files (occlusion, roughness, metallic) too
+                if f.endswith(".png") and f not in padded:
+                    im = bpy.data.images.load(os.path.join(tdir, f), check_existing=True)
+                    if tuple(im.size) == (tex, tex):
+                        padded[f] = pad_image(im, valid, normal="normal" in f)
+            mimg = bpy.data.images.new("uv_mask", tex, tex, alpha=False)
+            mp = np.repeat(valid.astype(np.float32)[..., None], 4, axis=2); mp[..., 3] = 1.0
+            mimg.pixels.foreach_set(mp.ravel()); mimg.filepath_raw = os.path.join(out_dir, "uv_mask.png"); mimg.file_format = "PNG"; mimg.save()
+            fix["padded_share"] = round(float(1.0 - valid.mean()), 4)
+            fix["padded_maps"] = sorted(padded)
+        except Exception as e:  # noqa
+            fix["error"] = f"{type(e).__name__}: {e}"
+            warnings.append("texture fixing failed: " + fix["error"])
+        fix["seconds"] = round(time.time() - tf, 1)
+        rep["fix"] = fix
     # checks on the baked maps (on the joined copy: same UVs as the parts)
     try:
         rep["map_checks"] = uv_texture_checks(tgt, base_img, nimg, map_res=tex)
@@ -5655,6 +5817,7 @@ def run_texture_bake(src, target, out_dir, cfg_path):
         rep["map_checks"] = {"verdict": "skipped", "reasons": [str(e)]}
     try:
         rep["seams"] = _seam_mismatch(tgt, base_img)
+        rep["seams_full_res"] = _seam_mismatch(tgt, base_img, tex)
     except Exception as e:  # noqa
         rep["seams"] = {"skipped": str(e)}
     bpy.data.objects.remove(tgt, do_unlink=True)

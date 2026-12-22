@@ -1,46 +1,40 @@
 # God's Eye: handover
 
-Written automatically 2026-12-22 12:55 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
+Written automatically 2026-12-22 13:13 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
 
 ## 1. Latest requests and result
 
-- **User** (2026-11-22 10:38 UTC): can you reopened the acount again so i can sign in
-- **User** (2026-11-22 10:38 UTC): Signed in
-- **User** (2026-11-22 10:43 UTC): make this as a exe as a hornes like open claw etc as well it should work in both web and exe when i open in setup it hould download every thing which is require for testing my meachine have every thing already so just check and say it is their else download
-- **User** (2026-11-22 10:46 UTC): also i want a just generate model with image button processing my model is bad but previously it was fine  *(sent mid-turn)*
+- **User** (2026-12-17 07:55 UTC): it is still showing 64k on low after legasy mode
+- **User** (2026-12-17 07:55 UTC): [Image: source: C:\Users\akash\AppData\Local\Temp\claude\d279cdcff0a26baf\53d2fef7-e797-42d6-8215-543f8d006830\images\26.webp]
+- **User** (2026-12-17 11:43 UTC): Something went wrong while you were working. Please continue from where you left off.
+- **User** (2026-12-22 07:22 UTC): tune this and make it to work well i want more responsive model make it to answer well plus the last 3d task remember continue and fix that like tripo kind of quality
 
-**Claude's latest message** (2026-12-22 07:25 UTC):
+**Claude's latest message** (2026-12-22 07:43 UTC):
 
-> The EXEs are ready to publish, but the GitHub CLI needs a one-time sign-in from you first. Git's saved sign-in only covers pushing; creating a release needs the GitHub CLI, which I've installed.
+> The research points to one clear candidate for Tripo-like textures, **Hunyuan3D 2.1 Paint**:
+> - **What it does:** paints PBR textures (base colour, metallic, roughness) onto an existing mesh from a reference picture. Several reviews rate it the strongest open texturing model, and its makers' paper says it estimates metallic and roughness better than competitors (self-reported).
+> - **VRAM:** about 21 GB for texturing alone (Tencent's official figure), so it fits on your 3090 by itself.
+> - **Licence:** excludes the EU, UK and South Korea; you're outside those.
+> - **What God's Eye has today:** TRELLIS.2, which can only texture the shape it generates itself.
 > 
-> In the [GitHub CLI sign-in](#terminal/c3) terminal tab:
-> 
-> 1. It asks how to proceed. Use the arrow keys to pick **"Continue without it (you manage Git credentials yourself)"** and press Enter. That leaves your current Git sign-in exactly as it is, and pushing keeps working.
-> 2. It shows a one-time code. Press Enter, and GitHub opens in your browser.
-> 3. Enter the code there and click **Authorize**.
-> 
-> **What will be published once you're signed in:**
-> - **Files:** `GodsEye.exe` (15.6 MB) and `GodsEye-Setup.exe` (26.7 MB), rebuilt today from the current code.
-> - **Release notes:** what each EXE does and their SHA-256 checksums. Also a note that Windows SmartScreen will warn on first run, because the EXEs aren't code-signed.
-> 
-> **A fix I made first:** the setup's list of Ollama models was still November's. On a new PC it would have offered about 60 GB of models you no longer use (qwen3.6, qwen3.5:9b/27b, qwen3-embedding). It now lists your seven current models: qwen3.8, gemma4, gpt-oss, qwen3-coder, glm-4.7-flash, qwen3.5:4b and llama3.2. I committed and pushed that as `ea9e739`. The setup reads this list from the backend at run time, so the EXE didn't need changing for it. On this PC the setup now finds 35 components; it reports two as missing:
-> - **Unity Hub:** its folder in Program Files is empty, so it looks uninstalled.
-> - **Gemini CLI:** optional and not ticked.
-> 
-> Have you finished signing in, or did something go wrong?
+> It would be a large download, so it's your decision. Waiting for the test suite before committing today's texture fix.
 
 ## 2. State right now
 
 - **Backend** http://127.0.0.1:8700 is up. Jobs: 0 running, 0 queued.
 - **Git** branch `main`. Uncommitted: 
 ```
- M HANDOVER.md
- M backend/app/routing.py
- M backend/tests/test_routing.py
+ M backend/blender/process.py
+ M backend/tests/test_pipeline.py
+ M docs/pipeline/GODSEYE_PENDING_ISSUES.md
+ M docs/pipeline/GODSEYE_REDESIGN_AUDIT.md
+ M docs/pipeline/GODSEYE_REDESIGN_PROGRESS.md
  m vendor/mesh2motion-app
+?? docs/pipeline/evidence/rock_padding_before_after.png
 ```
 - **Last commits**
 ```
+ff62cb3 Automatic chat model: gemma4 (about 2x faster, nearly the same quality)
 ea9e739 Dependencies list: the Ollama models in use since 15 Dec
 262a38f Legacy slider checkbox switches the sizes instantly and says what each state gives
 8553248 Thinking slider starts at 4K/8K; "Legacy slider" checkbox for the old even steps
@@ -48,13 +42,12 @@ ea9e739 Dependencies list: the Ollama models in use since 15 Dec
 40862a9 Thinking slider dot = the level measured best per model; every model's thinking capped
 423dfb8 Thinking slider: a different context on every level, best-results marker, auto-switch on model pick
 9fde1e1 Thinking slider: context on every level, King = best, new Max = full window; pool context up to the model maximum
-446dca6 Thinking per model: gemma4 off, GLM capped with a no-thinking retry
 ```
 - **Newest pipeline projects** (name, where it stands, id):
+  - rock: Textures: Waiting for approval (`52322978a36f4452`)
   - chest geometry-only (Batch 3 test): Optimise mesh: Waiting for approval (`f7c0ce2b82964656`)
   - 1795886584619: HD mesh: Waiting for approval (`bddfa51d052f415d`)
   - treasure chest: HD mesh: Waiting for approval (`e360ea96385c44bd`)
-  - rock: Export: Waiting for approval (`52322978a36f4452`)
   - Ranger (Test B): Segment: Waiting for approval (`ee18d3aa476244ce`)
   - Bedside table (Test A): Retopologize: Waiting for approval (`903adb7dafd4402b`)
 
@@ -68,7 +61,7 @@ ea9e739 Dependencies list: the Ollama models in use since 15 Dec
 | 2 | New Model workspace (reference + configuration, agent and generation model, untextured by default) | **Done** 23 Nov 2026, tested live. The main 3D screen has New model, search, and Recent / Projects / Library / References. The New Model workspace has the Reference panel (image, multi-view, text; drop, click or paste) and the Configuration panel (agent, generation model, mode, variants, drawn-view resolution, polygon target for Smart Mesh, textures off by default, Advanced folded). The agent is chosen per workspace (`pipeline/agent.py`), separate from the generation model. Live: the chest picture was pasted, Generate pressed; the reference passed 5 checks and was approved; local Qwen (qwen3.8:27b) wrote the spec; TRELLIS.2 made the HD mesh in 8 min 39 s (12 checks, every gate passed); it opened in Solid. See [test results](GODSEYE_TEST_RESULTS.md) |
 | 3 | Geometry and topology (manual / automatic operations, Blender optimisation, polygon presets) | **Done** 15 Dec 2026, tested live (architecture §3.17).<br>• **New Optimise stage** (`optimise_mesh.py`): merge by distance, degenerate faces, loose pieces, normals, limited dissolve, planar, decimation to a target, voxel remesh only when asked. Every result is a new version, measured both ways against its input.<br>• **Polygon presets** Original / 500K / 100K / 30K / 5K, editable.<br>• **Geometry tab**: Manual (default) or Automatic preset (approves only passing steps, stops at the first failure).<br>• **Viewer looks**: Normals, Faces, X-ray.<br>• **Workspace tabs** in the project view.<br>• **TRELLIS.2 "Geometry only"**: Davency 4 min 31 s instead of 7 min 43 s on the chest.<br>Live test project `f7c0ce2b82964656`: automatic inspect → repair (2 open + 1 non-manifold edge → 0) → optimise 699,304 → 100,000 triangles (p95 0.092 mm); manual Low poly 100,000 → 5,000 in 4.2 s (p95 1.07 mm) |
 | 4 | Textures workspace | Not started |
-| 5 | Texture fixing (padding, seams, maps, shadow removal) | Not started |
+| 5 | Texture fixing (padding, seams, maps, shadow removal) | **Part 1 done** 22 Dec 2026: push-pull padding of every baked map (base colour, normal re-normalised, ORM and the separate occlusion / roughness / metallic files), after every bake (`process.py` `pad_image`, report `fix`). Rock chest re-baked as texture v2 (waits for the user's approval): island texels more than 5% off at the 64 px mip, base colour 15.2% → 3.6%, smoothness 10.7% → 0%, occlusion 21.3% → 10.7%; at 32 px base colour 23.7% → 2.3% ([picture](evidence/rock_padding_before_after.png)). Seams: measured at the real 4096 px they were already continuous (p95 0.017); the 0.135 came from the 512 px check mixing in empty texels. A seam blend was built and measured, made it slightly worse (0.022), and is off by default (`seam_blend`). Still to do: per-map corrections, before / after in the UI, shadow and lighting removal |
 | 6 | Sliced and non-sliced generation | Not started |
 | 7 | Export (LODs, texture downscaling, parts) | Not started |
 | 8 | Multi-selection in every grid | Not started |
@@ -118,7 +111,7 @@ A text-prompted texture generator is still missing locally (audit §2): research
 |---|---|---|---|
 | 65 | Planar and limited dissolve can split a mesh into pieces (the chest: 1 → 2), measured and reported but not gated | A dissolve merges faces only by angle | Gate "pieces not more than before" for dissolves, or weld after them |
 | 64 | The main 3D screen's thumbnail of a textures-off project is the generator's own coloured preview | The HD mesh's preview comes from the generation job | Render a Solid (clay) thumbnail when textures are off |
-| 63 | **Texture artefacts in Unity** (the rock chest; redesign audit): empty UV space is black, glossy and fully occluded beyond the 16 px bake margin and bleeds through mipmaps (11–15% of island texels wrong at 64 px). 508 UV islands give seam colour jumps (p95 0.135) | Diagnosed in redesign Batch 1 | Redesign Batch 5: push-pull padding of every baked map; fewer islands; seam blend |
+| 63 | **Texture artefacts in Unity** (the rock chest; redesign audit): empty UV space is black, glossy and fully occluded beyond the 16 px bake margin and bleeds through mipmaps (11–15% of island texels wrong at 64 px). 508 UV islands give seam colour jumps (p95 0.135) | Diagnosed in redesign Batch 1. **Fixed for every new bake** (redesign Batch 5, 22 Dec 2026): every map's empty space is push-pull padded; base c… |
 | 62 | Tests can write the real `settings.json`: `conftest.py` isolates the databases, not the settings file | New tests redirect `C.SETTINGS_FILE` themselves | Add an autouse fixture for the settings file |
 | 61 | Registry models appear in the agent list by their key (`ollama/qwen3.6:27b`) | The registry has no display name for them | Show the provider's model name |
 | 60 | CLI agents (Claude Code, Codex, Kimi, Gemini CLI, OpenCode) get text only: reference pictures are not sent to them | Their read-only CLI runs take a prompt | Say so in every answer (done); pass picture files where a CLI can read them safely |

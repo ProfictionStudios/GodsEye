@@ -52,6 +52,8 @@ The texture stage's seam check reported a mean colour difference of 0.033 across
 
 The number of islands is the root: Smart UV Project at an 80° angle limit cut the quad mesh into 508 pieces.
 
+**Correction (Batch 5, 22 Dec 2026):** measured at the bake's own 4096 px, the colour across these seams was already continuous (p95 0.017, mean 0.0066). The check above ran at 512 px, where each sample averages an 8×8 block that also takes in the black empty texels and neighbouring islands, which is cause 1, and is fixed by the padding. A seam blend was built, measured (full-resolution p95 0.017 → 0.022, slightly worse) and is off by default.
+
 **Fixes (Batches 3 and 5):**
 - fewer, larger islands (a UV option, measured by the existing island and stretch checks);
 - a seam repair that blends across seam edges;
