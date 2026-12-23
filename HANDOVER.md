@@ -1,39 +1,58 @@
 # God's Eye: handover
 
-Written automatically 2026-12-22 13:13 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
+Written automatically 2026-12-22 16:52 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
 
 ## 1. Latest requests and result
 
-- **User** (2026-12-17 07:55 UTC): it is still showing 64k on low after legasy mode
 - **User** (2026-12-17 07:55 UTC): [Image: source: C:\Users\akash\AppData\Local\Temp\claude\d279cdcff0a26baf\53d2fef7-e797-42d6-8215-543f8d006830\images\26.webp]
 - **User** (2026-12-17 11:43 UTC): Something went wrong while you were working. Please continue from where you left off.
 - **User** (2026-12-22 07:22 UTC): tune this and make it to work well i want more responsive model make it to answer well plus the last 3d task remember continue and fix that like tripo kind of quality
+- **User** (2026-12-22 07:44 UTC): This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.
 
-**Claude's latest message** (2026-12-22 07:43 UTC):
+<system-reminder>
+<tools-used-before-summary>Agent, AskUserQuestion, Bash, CrossSessionMessage, Edit, Glob, Grep, Monitor, PowerShell, Read, SendMessage, SendUserFile, Skill, TaskStop, ToolSearch, WebFetch, WebSearch, Write, mcp__Claude_Browser__browser_batch, mcp__Claude_Browser__computer, mcp__Claude_Browser__find, mcp__Claude_Browser__form_input, mcp__Claude_Browser__get_page_text, mcp__Claude_Browser__javascript_tool, mcp__Claude_Browser__ …
 
-> The research points to one clear candidate for Tripo-like textures, **Hunyuan3D 2.1 Paint**:
-> - **What it does:** paints PBR textures (base colour, metallic, roughness) onto an existing mesh from a reference picture. Several reviews rate it the strongest open texturing model, and its makers' paper says it estimates metallic and roughness better than competitors (self-reported).
-> - **VRAM:** about 21 GB for texturing alone (Tencent's official figure), so it fits on your 3090 by itself.
-> - **Licence:** excludes the EU, UK and South Korea; you're outside those.
-> - **What God's Eye has today:** TRELLIS.2, which can only texture the shape it generates itself.
+**Claude's latest message** (2026-12-22 11:22 UTC):
+
+> Texture fixes are in. All 308 backend tests pass, and it's pushed to GitHub (62cef17).
 > 
-> It would be a large download, so it's your decision. Waiting for the test suite before committing today's texture fix.
+> **What changed:** after every texture bake, God's Eye now spreads each map's colours outward past the edges of its UV islands. This covers colour, normal, roughness, metallic and occlusion. When a game engine shows the model at a smaller texture size, black background no longer bleeds into the edges. The picture I sent shows the rock chest before and after.
+> 
+> Share of texels more than 5% off, before → after:
+> 
+> | Map | 64 px | 32 px |
+> |---|---|---|
+> | Base colour | 15.2% → 3.6% | 23.7% → 2.3% |
+> | Roughness | 10.7% → 0% | 18.3% → 0% |
+> | Occlusion | 21.3% → 10.7% | 33.9% → 10.1% |
+> 
+> - **Seam blending:** I also built a blend across UV seams, but it made the seams worse on the rock, so it's off.
+> - **Waiting for you:** rock texture v2 (`44d43ace4ef94d6e`) needs your approval in the app. After that, re-export it for Unity.
+> 
+> **For Tripo-like quality, the missing piece is a model that paints a new texture onto your existing mesh** from a prompt or reference picture. God's Eye can't do that today: TRELLIS.2 only textures shapes it generates itself.
+> 
+> **Hunyuan3D 2.1 Paint** is the best local option I found:
+> - **What it makes:** colour, metallic and roughness maps on an existing mesh. Several reviews rate it the strongest open texturing model.
+> - **Your 3090:** Tencent says texturing needs about 21 GB of VRAM, so it fits on the 3090 alone.
+> - **Licence:** it doesn't cover the EU, UK or South Korea. You're outside those, so it's fine for you.
+> - **Download size:** I'll confirm it before downloading. One install guide says to plan for about 40 GB free.
+> 
+> Sources: [Tencent's Hunyuan3D-2.1 README](https://raw.githubusercontent.com/Tencent-Hunyuan/Hunyuan3D-2.1/main/README.md), [Hunyuan3D 2.1 paper](https://arxiv.org/abs/2506.15442), [Hunyuan3D 2.5 paper](https://arxiv.org/pdf/2506.16504), [Hunyuan3D vs TRELLIS.2 comparison](https://triposr.org/blog/hunyuan3d-vs-trellis), [install guide](https://github.com/ethanstoner/Hunyuan3D-2.1-Complete-Install-Guide).
+> 
+> Separately, [God's Eye desktop EXE and setup wizard](#local_a91a0fd9-e60a-4b3c-beba-7b671a6d67f2) is still waiting for you to sign in to the GitHub CLI in its [GitHub CLI sign-in](#terminal/c3) tab before it can publish the EXEs.
+> 
+> Should I download Hunyuan3D 2.1 Paint and add it to the Textures workspace? Yes, or not now.
 
 ## 2. State right now
 
 - **Backend** http://127.0.0.1:8700 is up. Jobs: 0 running, 0 queued.
 - **Git** branch `main`. Uncommitted: 
 ```
- M backend/blender/process.py
- M backend/tests/test_pipeline.py
- M docs/pipeline/GODSEYE_PENDING_ISSUES.md
- M docs/pipeline/GODSEYE_REDESIGN_AUDIT.md
- M docs/pipeline/GODSEYE_REDESIGN_PROGRESS.md
  m vendor/mesh2motion-app
-?? docs/pipeline/evidence/rock_padding_before_after.png
 ```
 - **Last commits**
 ```
+62cef17 Textures: pad every baked map past its UV islands (Batch 5 part 1)
 ff62cb3 Automatic chat model: gemma4 (about 2x faster, nearly the same quality)
 ea9e739 Dependencies list: the Ollama models in use since 15 Dec
 262a38f Legacy slider checkbox switches the sizes instantly and says what each state gives
@@ -41,7 +60,6 @@ ea9e739 Dependencies list: the Ollama models in use since 15 Dec
 52e91fd Chat answers start as fast as Ollama: no per-call delays, no reloads, warm-up, streamed King draft
 40862a9 Thinking slider dot = the level measured best per model; every model's thinking capped
 423dfb8 Thinking slider: a different context on every level, best-results marker, auto-switch on model pick
-9fde1e1 Thinking slider: context on every level, King = best, new Max = full window; pool context up to the model maximum
 ```
 - **Newest pipeline projects** (name, where it stands, id):
   - rock: Textures: Waiting for approval (`52322978a36f4452`)

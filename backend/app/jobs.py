@@ -643,7 +643,8 @@ async def finish(j: dict, status: str, result=None, error=None):
 async def gpu_prepare(family: str):
     """Make room before a heavy model loads. Unloads (never kills) the other side's models."""
     prev = _gpu_family["v"]
-    heavy = ("t2i", "edit", "3d", "video", "h3_image", "h3_video")   # h3_image: H3 text-to-image and edit share one loaded model
+    heavy = ("t2i", "edit", "3d", "video", "h3_image", "h3_video", "paint")   # h3_image: H3 text-to-image and edit share one loaded model;
+    # paint: Hunyuan3D 2.1 Paint, its own process (about 21 GB): Ollama and Davency must both let go of the GPU
     freed = False
     if family in heavy or family == "analysis_done":
         await services.ollama_unload_all()

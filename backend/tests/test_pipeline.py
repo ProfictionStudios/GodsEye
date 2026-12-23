@@ -886,6 +886,69 @@ def test_generate_textures_bakes_onto_the_approved_uvs_and_regenerating_changes_
 
 
 @blender
+def test_hunyuan_paint_puts_the_painted_maps_on_the_approved_uvs(tmp_path, job_queue_inline, monkeypatch):
+    """Hunyuan3D 2.1 Paint (faked here: no GPU model in tests) paints albedo / metallic / roughness for the approved UV mesh; God's Eye
+    uses them as they are (no colour bake), still bakes the normal map from the source, pads and checks every map, and the geometry and
+    UVs stay as approved. The reference picture is cut out of its background first."""
+    import numpy as np
+    from app.allsides import quality
+    from app.pipeline import hy3dpaint
+    p, hd, uv = _uv_project(tmp_path)
+    pic = tmp_path / "ref.png"
+    Image.new("RGB", (256, 256), (200, 200, 200)).save(pic)
+    _approved(p["id"], "reference", "reference", pic)
+    seen = {}
+
+    async def fake_masks(paths, tag):
+        m = tmp_path / "mask.png"
+        im = Image.new("L", (256, 256), 0)
+        ImageDraw.Draw(im).rectangle((64, 64, 192, 192), fill=255)
+        im.save(m)
+        return [str(m)]
+
+    async def no_gpu(family):
+        seen["gpu"] = family
+
+    def fake_paint(mesh_obj, picture, out, tex=4096, views=6, resolution=512, seed=0, render=2048, timeout=3600):
+        seen.update(obj=Path(mesh_obj).read_text(encoding="utf-8"), picture=str(picture), tex=tex, views=views, res=resolution, seed=seed)
+        out.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (tex, tex), (20, 180, 60)).save(out / "albedo.png")        # painted colour: green everywhere
+        Image.new("L", (tex, tex), 200).save(out / "metallic.png")
+        Image.new("L", (tex, tex), 70).save(out / "roughness.png")
+        Image.new("RGB", (64, 64), (20, 180, 60)).save(out / "view_0_albedo.png")
+        Image.new("RGB", (64, 64), (0, 70, 200)).save(out / "view_0_mr.png")
+        return {"ok": True, "views": [{"elev": 0, "azim": 0, "weight": 1}], "seconds": {"total": 1.0}, "peak_vram_gb": 0.0}
+    monkeypatch.setattr(quality, "masks", fake_masks)
+    monkeypatch.setattr(jobs, "gpu_prepare", no_gpu)
+    monkeypatch.setattr(hy3dpaint, "status", lambda: {"installed": True, "missing": [], "have": {}})
+    monkeypatch.setattr(hy3dpaint, "paint", fake_paint)
+    hashes = {v["id"]: [(f["role"], f["sha256"]) for f in v["files"]] for v in (hd, uv)}
+    assert providers.get("texture", "hunyuan21_paint").available()["ok"]
+    t = asyncio.run(runner.start(p["id"], "texture", provider="hunyuan21_paint", settings={"tex": 512, "views": 8, "seed": 3}))
+    assert t["state"] == S.WAITING, (t["state"], t.get("error"))
+    v = store.version(t["outputs"][0])
+    tr = v["settings"]["texture"]
+    assert seen["gpu"] == "paint" and seen["tex"] == 512 and seen["views"] == 8 and seen["seed"] == 3 and seen["res"] == 512
+    assert "\nvt " in seen["obj"] and "\nf " in seen["obj"]                       # the painter got the mesh WITH its UVs
+    assert seen["picture"].endswith("paint_reference.png")                         # the cut-out, not the picture with its background
+    assert tr["geometry_and_uvs_unchanged"] and tr["colours_from"].startswith("Hunyuan3D 2.1 Paint")
+    assert tr["pbr"]["roughness"] == "painted" and tr["pbr"]["metallic"] == "painted"
+    roles = {f["role"] for f in v["files"]}
+    assert {"mesh", "map:base_color", "map:normal", "map:roughness", "map:metallic", "paint_views", "paint_reference", "render_front"} <= roles
+    base = np.asarray(Image.open(store.file_path(v, "map:base_color")).convert("RGB"), dtype=np.int16)
+    assert (np.abs(base - np.array([20, 180, 60])).max(axis=2) <= 2).mean() > 0.98    # the painted colour, as painted
+    rough = np.asarray(Image.open(store.file_path(v, "map:roughness")).convert("L"), dtype=np.int16)
+    metal = np.asarray(Image.open(store.file_path(v, "map:metallic")).convert("L"), dtype=np.int16)
+    assert np.abs(rough - 70).max() <= 2 and np.abs(metal - 200).max() <= 2
+    front = _pixel(store.file_path(v, "render_front"), 0.5, 0.5)
+    assert front[1] > front[0] and front[1] > front[2], front                     # the textured model renders green
+    assert v["settings"]["colors"] == "hunyuan21_paint" and v["settings"]["source"] == hd["id"]
+    for x in (hd, uv):
+        now = store.version(x["id"])
+        assert [(f["role"], f["sha256"]) for f in now["files"]] == hashes[x["id"]] and store.intact(now)
+
+
+@blender
 def test_region_edit_rewrites_only_the_boxed_visible_colour_as_a_new_version(tmp_path, job_queue_inline, monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient

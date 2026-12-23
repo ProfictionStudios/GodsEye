@@ -110,6 +110,12 @@ def d_momask():
     return {"installed": s["installed"], "path": s["dir"] if s["code"] else None, "partial": s["code"] and not s["installed"]}
 
 
+def d_hy3dpaint():
+    from .pipeline import hy3dpaint
+    s = hy3dpaint.status()
+    return {"installed": s["installed"], "path": s["dir"] if s["have"]["code"] else None, "partial": s["have"]["code"] and not s["installed"]}
+
+
 def d_npm_global(pkg, agent_id=None):
     def f():
         if agent_id:   # the same detection the agent bridge uses (Codex can also come with its desktop app, not npm)
@@ -151,6 +157,12 @@ TOOLS = [
      "why": "Prompt to Motion: generates and refines 3D human motion from text, locally on the GPU. Own Python environment on D:.",
      "size": "about 1.5 GB models + 4 GB Python packages", "license": "MIT (code); trained on HumanML3D (research data)",
      "page": "https://github.com/EricGuo5513/momask-codes", "method": "momask", "detect": d_momask},
+    {"id": "hy3dpaint", "name": "Hunyuan3D 2.1 Paint (AI texture painter)", "group": "3D tools",
+     "why": "Generate textures: paints colour, metallic and roughness onto your approved mesh and UVs from the reference picture, locally on an "
+            "NVIDIA GPU (measured on the RTX 3090: 13 GB of video memory, up to 30 GB of RAM). Own Python environment on D:. Building it needs Visual Studio's C++ "
+            "tools and a CUDA 12 toolkit.",
+     "size": "about 11 GB models + 5 GB Python packages", "license": "Tencent Hunyuan Community Licence (not licensed in the EU, UK or South Korea)",
+     "page": "https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1", "method": "hy3dpaint", "detect": d_hy3dpaint},
     {"id": "python", "name": "Python 3.13", "group": "Developer tools", "why": "Runs the God's Eye backend.", "size": "about 30 MB", "license": "PSF",
      "page": "https://www.python.org/downloads/", "method": "winget", "winget": "Python.Python.3.13", "detect": d_cmd("python")},
     {"id": "nodejs", "name": "Node.js LTS", "group": "Developer tools", "why": "Builds the web interface; runs the AI coding CLIs.", "size": "about 30 MB", "license": "MIT",
@@ -353,6 +365,9 @@ async def _install_tool(job: dict, t: dict):
     elif m == "momask":
         from .anim import momask
         await momask.install(job, _proc, _download)
+    elif m == "hy3dpaint":
+        from .pipeline import hy3dpaint
+        await hy3dpaint.install(job, _proc, _download)
     else:
         raise RuntimeError("this one is installed from its download page")
 

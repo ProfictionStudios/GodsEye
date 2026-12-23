@@ -647,6 +647,9 @@ function StageRow({ s, d, busy, geoOpts, onRun, onRetry, onVersion, onPartsEdit,
   const [normal, setNormal] = useState(true);
   const [tprompt, setTprompt] = useState("");
   const [tquality, setTquality] = useState("standard");
+  const [pviews, setPviews] = useState(6);
+  const [pres, setPres] = useState(512);
+  const [pseed, setPseed] = useState(0);
   const texEdit = s.providers.find((x) => x.editor && x.stage === "texture");
   const p = provs.find((x) => x.key === prov) || provs[0];
   const active = !!r && ACTIVE.has(r.state);
@@ -696,6 +699,15 @@ function StageRow({ s, d, busy, geoOpts, onRun, onRetry, onVersion, onPartsEdit,
                   <input className="field !w-64 !py-1 text-xs" placeholder="prompt (empty: follow the reference picture)" value={tprompt} onChange={(e) => setTprompt(e.target.value)} />
                   <select className="field !w-auto !py-1 text-xs" value={tquality} onChange={(e) => setTquality(e.target.value)}>
                     {["standard", "detailed", "extreme"].map((q) => <option key={q} value={q}>Tripo quality: {q}</option>)}</select>
+                </> : prov === "hunyuan21_paint" ? <>
+                  <select className="field !w-auto !py-1 text-xs" value={pviews} onChange={(e) => setPviews(+e.target.value)}
+                    title="How many views the painter makes (more covers more of the surface, takes longer)">
+                    {[6, 8, 9].map((n) => <option key={n} value={n}>{n} painted views</option>)}</select>
+                  <select className="field !w-auto !py-1 text-xs" value={pres} onChange={(e) => setPres(+e.target.value)}
+                    title="Size of each painted view (768: sharper, more video memory, slower)">
+                    <option value={512}>Views at 512 px</option><option value={768}>Views at 768 px</option></select>
+                  <label className="flex items-center gap-1 text-mute" title="Another seed paints a different variation from the same picture">Seed
+                    <input type="number" min={0} className="field !w-20 !py-1 text-xs" value={pseed} onChange={(e) => setPseed(Math.max(0, +e.target.value || 0))} /></label>
                 </> : <>
                   <select className="field !w-auto !py-1 text-xs" value={colors} onChange={(e) => setColors(e.target.value)}>
                     <option value="auto">Colours: automatic (the model's own; a shape-only model gets the reference views)</option>
@@ -705,9 +717,11 @@ function StageRow({ s, d, busy, geoOpts, onRun, onRetry, onVersion, onPartsEdit,
                 </>}
               </div>
               <button className="btn btn-gold mt-2 !px-5 !py-2 text-sm tracking-wide" disabled={!canRun}
-                onClick={() => onRun("texture", { provider: prov, settings: { ...(tex ? { tex } : {}), ...(prov === "tripo_texture" ? { prompt: tprompt, quality: tquality } : { colors, normal }) } })}
+                onClick={() => onRun("texture", { provider: prov, settings: { ...(tex ? { tex } : {}), ...(prov === "tripo_texture" ? { prompt: tprompt, quality: tquality }
+                  : prov === "hunyuan21_paint" ? { views: pviews, resolution: pres, seed: pseed } : { colors, normal }) } })}
                 title={canRun ? "" : [...s.blocked_by].join("\n")}><Sparkles size={15} /> {s.versions.length ? "REGENERATE TEXTURES" : "GENERATE TEXTURES"}</button>
-              <div className="mt-1 text-[11px] text-faint">Nothing is textured until you press this. Maps are baked onto the approved mesh's approved UVs; the mesh and UVs are checked to stay unchanged, and every run is a new version.{prov === "tripo_texture" ? " Tripo: the UV mesh is uploaded and the task uses Tripo credits." : ""}</div>
+              <div className="mt-1 text-[11px] text-faint">Nothing is textured until you press this. Maps are baked onto the approved mesh's approved UVs; the mesh and UVs are checked to stay unchanged, and every run is a new version.{prov === "tripo_texture" ? " Tripo: the UV mesh is uploaded and the task uses Tripo credits."
+                : prov === "hunyuan21_paint" ? " Hunyuan3D 2.1 Paint runs on this PC (measured: about 1 minute, 13 GB of video memory and up to 30 GB of RAM; the chat models and Davency are unloaded first) and paints colour, metallic and roughness from the approved reference picture; the normal map still comes from the HD surface." : ""}</div>
             </div>
           )}
           {s.stage === "repair" && <RepairControls pid={d.project.id} refresh={d.events.length} busy={busy} canRun={!!p?.available && !active}

@@ -1247,7 +1247,7 @@ def _save_plane(name, plane, tex_size, path):
     return img
 
 
-def wire_pbr(nt, bsdf, pbr, tex_size, out_dir, override=None):
+def wire_pbr(nt, bsdf, pbr, tex_size, out_dir, override=None, override_note=None):
     """Pack the channels into the glTF occlusion/roughness/metallic map (R/G/B) and wire it the way Blender's glTF exporter reads it
     (Separate Color G->Roughness, B->Metallic, R->glTF Material Output Occlusion). `override` holds full-size planes that replace
     flat generator channels (material regions from the reference). Returns texture entries for the report."""
@@ -1269,7 +1269,7 @@ def wire_pbr(nt, bsdf, pbr, tex_size, out_dir, override=None):
             path = os.path.join(out_dir, "textures", f"{ch}.png")
             _save_plane(ch + "_regions", planes[ch], tex_size, path)
             entries.append({"file": f"textures/{ch}.png", "roles": [ch], "size": [tex_size, tex_size], "bytes": os.path.getsize(path),
-                            "note": "separate map, from the materials Demon found in the reference (the generator's own channel was flat)"})
+                            "note": override_note or "separate map, from the materials Demon found in the reference (the generator's own channel was flat)"})
         elif "image" in v:
             a = np.empty(n * 4, dtype=np.float32); v["image"].pixels.foreach_get(a)
             planes[ch] = a[0::4].copy()
@@ -5643,6 +5643,41 @@ def seam_blend(o, img, radius=6):
     return int(len(P1))
 
 
+def _load_painted(path, tex, colour=True):
+    """A painted map (PNG, usual image orientation) as Blender pixels at tex x tex (RGBA float, Blender row order)."""
+    im = bpy.data.images.load(path, check_existing=False)
+    if not colour:
+        im.colorspace_settings.name = "Non-Color"
+    if tuple(im.size) != (tex, tex):
+        im.scale(tex, tex)
+    px = np.empty(tex * tex * 4, dtype=np.float32); im.pixels.foreach_get(px)
+    bpy.data.images.remove(im)
+    return px
+
+
+def run_paint_prep(target, out_obj):
+    """The approved UV mesh as one triangulated OBJ (world positions, Y up, its UVs) for Hunyuan3D 2.1 Paint; nothing is changed."""
+    reset()
+    import_glb(target)
+    parts = [o for o in bpy.data.objects if o.type == "MESH"]
+    if not parts:
+        raise RuntimeError("the target holds no mesh")
+    if any(not o.data.uv_layers for o in parts):
+        raise RuntimeError("the target has a part without UVs: run the UV stage first")
+    copies = []
+    for o in parts:
+        c = o.copy(); c.data = o.data.copy(); c.parent = None; c.matrix_world = o.matrix_world.copy(); _link(c); copies.append(c)
+    _select_only(copies, copies[0])
+    if len(copies) > 1:
+        bpy.ops.object.join()
+    j = bpy.context.view_layer.objects.active
+    j.data.materials.clear()
+    _select_only([j], j)
+    bpy.ops.wm.obj_export(filepath=out_obj, export_selected_objects=True, export_uv=True, export_normals=False, export_materials=False,
+                          export_triangulated_mesh=True, forward_axis="NEGATIVE_Z", up_axis="Y", apply_modifiers=False)
+    emit({"mode": "paint_prep", "parts": len(parts), "faces": len(j.data.polygons), "vertices": len(j.data.vertices), "obj": out_obj})
+
+
 def run_texture_bake(src, target, out_dir, cfg_path):
     """The pipeline's texture stage, mesh-first: bake the source's colour, surface detail (normal) and PBR channels onto the approved
     mesh's own UVs. The target's geometry and UVs are never changed: the bake runs on a joined copy, and the finished material is put on
@@ -5747,7 +5782,15 @@ def run_texture_bake(src, target, out_dir, cfg_path):
     _select_only([hp, tgt], tgt)
     nt.nodes.active = base
     tb = time.time()
-    bake_base_colour(hp, bk.cage_extrusion, 16)
+    painted = cfg.get("painted") or {}
+    if painted:
+        # Hunyuan3D 2.1 Paint made the colour on these UVs already: no bake from the source (its normal map and occlusion still come
+        # from the source below)
+        base_img.pixels.foreach_set(_load_painted(painted["albedo"], tex, True))
+        colours_from = painted.get("label") or "painted"
+        rep["colours_from"] = colours_from
+    else:
+        bake_base_colour(hp, bk.cage_extrusion, 16)
     textures = []
     bp = os.path.join(out_dir, "textures", "base_color.png")
     base_img.filepath_raw = bp; base_img.file_format = "PNG"; base_img.save()
@@ -5773,7 +5816,13 @@ def run_texture_bake(src, target, out_dir, cfg_path):
         textures.append({"file": "textures/normal.png", "role": "normal", "size": [tex, tex]})
     pbr = bake_pbr_channels(hp, nt, tex, out_dir, bk.cage_extrusion)
     rep["pbr"] = {ch: ("map" if "image" in v else v.get("constant")) for ch, v in pbr.items()}
-    for e in wire_pbr(nt, bsdf, pbr, tex, out_dir, {}):
+    ovr = {}
+    if painted:
+        for ch in ("roughness", "metallic"):
+            if painted.get(ch) and os.path.isfile(painted[ch]):
+                ovr[ch] = _load_painted(painted[ch], tex, False)[0::4].copy()
+                rep["pbr"][ch] = "painted"
+    for e in wire_pbr(nt, bsdf, pbr, tex, out_dir, ovr, "separate map, painted by Hunyuan3D 2.1 Paint" if ovr else None):
         textures.append({"file": e["file"], "role": "+".join(e.get("roles") or []) or "orm", "size": e.get("size")})
     rep["bake"] = {"device": device, "seconds": round(time.time() - tb, 1)}
     # texture fixing (redesign Batch 5, #63): seam blend on the colour, then push-pull padding of every map's empty space
@@ -5983,6 +6032,8 @@ try:
         run_pipeline_export(argv[1])
     elif mode == "texture_bake":
         run_texture_bake(argv[1], argv[2], argv[3], argv[4])
+    elif mode == "paint_prep":
+        run_paint_prep(argv[1], argv[2])
     elif mode == "render_side":
         run_render_side(argv[1], argv[2], argv[3], argv[4] if len(argv) > 4 else 768)
     elif mode == "project_edit":

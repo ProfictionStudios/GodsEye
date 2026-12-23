@@ -1058,6 +1058,91 @@ class TripoTexture(JobProvider):
                                + ("unchanged." if r.get("geometry_and_uvs_unchanged") else "CHANGED."))]
 
 
+class HunyuanPaint(JobProvider):
+    """GENERATE TEXTURES, local AI painter: Hunyuan3D 2.1 Paint (Tencent) paints albedo, metallic and roughness onto the approved mesh's
+    approved UVs from the approved reference picture (its own remesh and xatlas re-unwrap are skipped, so geometry and UVs stay as
+    approved: checked). The normal map and occlusion are still baked from the source mesh (the painter makes neither), then every map
+    is padded and checked like any bake. settings: tex, views (6-9), resolution (512 | 768), seed, source_version."""
+    key, stage, title = "hunyuan21_paint", "texture", "Hunyuan3D 2.1 Paint (local AI painter, PBR from your reference picture), on your UVs"
+
+    def available(self) -> dict:
+        from ..services import find_blender
+        from . import hy3dpaint
+        st = hy3dpaint.status()
+        reason = ("Hunyuan3D 2.1 Paint is not installed (missing: " + ", ".join(st["missing"]) + ")") if not st["installed"] else \
+            "" if find_blender() else "3D Engine (Blender) is not installed"
+        return {"ok": not reason, "reason": reason}
+
+    async def work(self, ctx: RunContext, job: dict) -> list[Output]:
+        import asyncio
+        import json as _json
+
+        from .. import blender, config as C, jobs, quality_modes
+        from . import hy3dpaint
+        geo = next(v for v in ctx.inputs if v["group"] == "geometry")
+        uv = next(v for v in ctx.inputs if v["group"] == "uv")
+        if geo["id"] not in (uv.get("inputs") or []):
+            raise ValueError(f"uv v{uv['number']} was not made for {geo['kind']} v{geo['number']}")
+        ref = store.current(ctx.project["id"], "reference")
+        pic = store.file_path(ref, "picture") if ref else None
+        if not pic or not Path(pic).is_file():
+            raise ValueError("Hunyuan3D 2.1 Paint needs an approved reference picture")
+        tex = int(ctx.settings.get("tex") or quality_modes.get("tex") or 2048)
+        views = max(6, min(9, int(ctx.settings.get("views") or 6)))
+        res = int(ctx.settings.get("resolution") or 512)
+        if res not in (512, 768):
+            raise ValueError("resolution must be 512 or 768")
+        seed = int(ctx.settings.get("seed") or 0)
+        # the painter's own texture size: Tencent's pipeline paints at 4096 and saves at 2048; at 4096 the bake needed more memory than
+        # the 3090 PC had free (23 Dec 2026: out of memory at 28 GB), so it paints at 2048 and the 3D Engine scales to the project's size
+        paint_tex = min(tex, int(ctx.settings.get("paint_tex") or 2048))
+        try:
+            src = _texture_source(ctx, uv)
+        except ValueError:
+            src = None            # no generated mesh in the history: the normal map is baked from the UV mesh itself (flat detail)
+        d = C.CACHE_DIR / "pipeline" / job["id"]
+        (d / "paint").mkdir(parents=True, exist_ok=True)
+        await jobs.emit(job, progress=0.05, message=f"Preparing uv v{uv['number']} for the painter")
+        prep = await asyncio.to_thread(blender._run, ["paint_prep", str(store.file_path(uv, "mesh")), str(d / "paint_in.obj")], 600)
+        # the object cut out of its studio background (BiRefNet in Davency) and centred on white, the input Tencent's own demo gives the
+        # painter; with the background left in, its grey and the floor shadow get painted onto the model
+        await jobs.emit(job, progress=0.08, message="Cutting the object out of the reference picture (BiRefNet)")
+        from ..aimanager.benchmark import _white
+        from ..allsides import quality as _q
+        try:
+            mk = (await _q.masks([str(pic)], f"paint_{job['id']}"))[0]
+            pic = Path(_white(str(pic), mk, d / "paint_reference.png"))
+        except Exception as e:  # noqa
+            raise RuntimeError(f"could not cut the object out of the reference picture (Davency / BiRefNet): {e}") from e
+        await jobs.gpu_prepare("paint")
+        await jobs.emit(job, progress=0.12, message=f"Hunyuan3D 2.1 Paint: {views} views at {res}px from the reference picture (about 2 minutes)")
+        pr = await asyncio.to_thread(hy3dpaint.paint, d / "paint_in.obj", Path(pic), d / "paint", paint_tex, views, res, seed)
+        await jobs.emit(job, progress=0.8, message=f"Putting the painted maps on uv v{uv['number']}, baking the normal map, padding, checks")
+        label = f"Hunyuan3D 2.1 Paint from the reference picture (seed {seed})"
+        cfg = {"tex": tex, "normal": True, "colors": "painted",
+               "painted": {"albedo": str(d / "paint" / "albedo.png"), "metallic": str(d / "paint" / "metallic.png"),
+                           "roughness": str(d / "paint" / "roughness.png"), "label": label}}
+        (d / "cfg.json").write_text(_json.dumps(cfg), encoding="utf-8")
+        src_mesh = store.file_path(src, "mesh") if src else store.file_path(uv, "mesh")
+        r = await asyncio.to_thread(blender._run, ["texture_bake", str(src_mesh), str(store.file_path(uv, "mesh")), str(d / "t"), str(d / "cfg.json")], 2400)
+        files = _texture_files(d / "t")
+        sheet = hy3dpaint.views_sheet(d / "paint", d / "paint_views.png")
+        if sheet:
+            files.append({"src": str(sheet), "role": "paint_views", "name": "paint_views.png"})
+        files.append({"src": str(pic), "role": "paint_reference", "name": "paint_reference.png"})
+        mc = r.get("map_checks") or {}
+        return [Output("texture_set", files, model=f"{hy3dpaint.MODEL_NAME} + 3D Engine (normal map, padding)",
+                       settings={"texture": r, "paint": pr, "prep": prep, "geometry": geo["id"], "uv": uv["id"], "source": src["id"] if src else None,
+                                 "colors": "hunyuan21_paint", "tex": tex, "paint_tex": paint_tex, "views": views, "resolution": res, "seed": seed},
+                       summary=(f"Hunyuan3D 2.1 Paint painted uv v{uv['number']} of {geo['kind']} v{geo['number']} from the reference picture "
+                                f"({len(pr.get('views') or [])} views at {res}px, seed {seed}, {pr.get('seconds', {}).get('total')} s, peak "
+                                f"{pr.get('peak_vram_gb')} GB VRAM); albedo, metallic and roughness painted at {paint_tex}px"
+                                + (f" and scaled to {tex}px" if paint_tex != tex else "") + ", normal map from "
+                                f"{(src['kind'] + ' v' + str(src['number'])) if src else 'the UV mesh itself'}; unbaked colour "
+                                f"{mc.get('unbaked_colour_area', 0):.1%}; geometry and UVs "
+                                + ("unchanged." if r.get("geometry_and_uvs_unchanged") else "CHANGED.")))]
+
+
 # ------------------------------------------------------------------ rig and animation (Batch 8): a rig counts only after measured deformation
 def _anim_blender(mode: str, path, extra: list, timeout: int = 1800, script: str = "blender_autorig.py") -> dict:
     from ..anim import characters as CH
@@ -1572,7 +1657,7 @@ class BlenderInspect(Provider):
 
 REGISTRY: dict[str, list[Provider]] = {k: [] for k in STAGES}
 for _p in (LocalReference(), LocalHDMesh(), TripoMesh("hd_mesh", "v3.1-20260211"), TripoMesh("prod_mesh", "P2-20260801"), BlenderInspect(),
-           LocalRepair(), LocalOptimise(), LibraryImport(), LocalSegment(), LocalPartsEdit(), LocalRetopo(), LocalUV(), LocalTextureBake(), TripoTexture(),
+           LocalRepair(), LocalOptimise(), LibraryImport(), LocalSegment(), LocalPartsEdit(), LocalRetopo(), LocalUV(), LocalTextureBake(), HunyuanPaint(), TripoTexture(),
            LocalTextureEdit(), LocalAutoRig(), Mesh2MotionRig(), TripoRig(), MoMaskMotion(), StudioMotion(), TripoRetarget(), BlenderExport()):
     REGISTRY[_p.stage].append(_p)
 

@@ -125,9 +125,12 @@ MODELS = {
     "hunyuan21_paint": {"name": "Hunyuan3D 2.1 PBR paint", "vendor": "Tencent", "version": "hunyuan3d-paintpbr-v2-1",
                         "architecture": "multi-view diffusion texture painter (PBR: albedo, metallic, roughness)", "inputs": "mesh + picture",
                         "multiview": True, "outputs": "PBR texture maps for an existing mesh", "texture": "yes (dedicated texture model)", "pbr": "yes",
-                        "segmentation": "no", "license": "Tencent Hunyuan Community Licence", "native": False, "integrated": False, "roles": ["texture"],
-                        "windows": "needs Tencent's own environment with a compiled CUDA rasteriser", "vram": "vendor: about 21 GB for texture generation",
-                        "size_note": "about 7 GB for the paint model (tencent/Hunyuan3D-2.1)", "files": []},
+                        "segmentation": "no", "license": "Tencent Hunyuan Community Licence (not licensed in the EU, UK or South Korea)", "native": False,
+                        "integrated": True, "roles": ["texture"],
+                        "windows": "yes: its own environment under D:\\GodsEyeTools\\hy3dpaint with the CUDA rasteriser built locally (Settings > Dependencies)",
+                        "vram": "measured 23 Dec 2026 (rock chest, 6 views at 512 px, painted at 2048 px): peak 13.0 GB VRAM, 29 GB RAM, 57.5 s",
+                        "size_note": "6.4 GB paint model + 4.3 GB DINOv2-giant + 64 MB Real-ESRGAN; used by Generate textures (paints onto the approved UVs)",
+                        "files": []},
 }
 DEFAULTS = {"single": "trellis2_pixal3d", "multi": "pixal3d_mv"}
 
@@ -161,6 +164,9 @@ def status() -> dict:
                "installed": bool(m["files"]) and not missing, "missing_gb": round(sum(f["size_gb"] for f in missing), 2),
                "download_gb": round(sum(f["size_gb"] for f in missing), 2), "default_for": [k for k, v in d.items() if v == mid],
                "can_download": bool(m["native"] and m["files"] and missing), "download": DL.get(mid)}
+        if mid == "hunyuan21_paint":         # its own environment, not Davency weight files
+            from ..pipeline import hy3dpaint
+            row["installed"] = hy3dpaint.status()["installed"]
         out.append(row)
     return {"models": out, "defaults": d, "disk": disk(), "davency": "ComfyUI built-in nodes (no custom nodes)", "benchmarks": _bench_summary()}
 

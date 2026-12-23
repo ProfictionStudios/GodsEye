@@ -62,13 +62,18 @@ Then:
   - `comfy.geometry_only`;
   - `GeometryWorkspace.tsx`, the workspace tabs in `AssetPipeline.tsx`, and the new looks in `InspectViewer.tsx` / `ModelViewer.tsx`.
 
-**Next: Batch 4 (Textures workspace)**
+**Batch 4 part 1 (23 Dec 2026): Hunyuan3D 2.1 Paint, a local AI texture painter**, is the third option in Generate textures. It paints
+onto the approved UVs from the reference picture; see the progress table. Rock chest texture v3 `b8cc78540d8542fd` waits for the user.
+Its two measured flaws are issue #66 (seams between painted views) and #67 (pale brass).
+
+**Next: the rest of Batch 4 (Textures workspace)**
 - a large prompt and a separate reference-image upload, passed as real image inputs;
 - Generate and Regenerate, both keeping the geometry and UVs;
 - per-map previews and per-map regeneration where a backend can;
 - texture history.
 
-A text-prompted texture generator is still missing locally (audit §2): research it first, and download nothing without the user's yes.
+A text-prompted texture generator is still missing locally (Hunyuan3D 2.1 Paint follows a picture, not a prompt): a prompt can go
+through MiniMax H3 (draw the picture first), then the painter. Download nothing without the user's yes.
 
 **Automatic handover:** `HANDOVER.md` at the repo root is rewritten after every turn by a Stop hook (`scripts/update_handover.py`, in the user's `~/.claude/settings.json`). It copies this section, the progress table and the newest issues, so keep them current.
 
