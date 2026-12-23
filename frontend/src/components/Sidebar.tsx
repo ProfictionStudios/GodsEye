@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Box, ChevronDown, ChevronRight, Film, FolderInput, FolderOpen, FolderPlus, ListChecks, Loader2, MessageSquarePlus, PanelLeftClose, PanelLeftOpen,
-  Pencil, RefreshCw, Search, Settings, Trash2, Image as ImageIcon, Activity, Code2, Plug, Layers, Bot, Plus, PenTool, PersonStanding, Radio,
+  Pencil, RefreshCw, Search, Settings, Trash2, Image as ImageIcon, Activity, Code2, Plug, Layers, Bot, Plus, PenTool, PersonStanding, Radio, MousePointerClick,
 } from "lucide-react";
 import { api, type Service } from "../api";
 import { useApp, type Page } from "../store";
@@ -14,6 +14,7 @@ import { Toggle } from "./ui";
 const NAV: { id: Page; label: string; icon: any; group: string }[] = [
   { id: "agents", label: "Agents", icon: Bot, group: "" },
   { id: "code", label: "Code", icon: Code2, group: "" },
+  { id: "noca", label: "Computer agent", icon: MousePointerClick, group: "" },
   { id: "image", label: "Images", icon: ImageIcon, group: "Studio" },
   { id: "video", label: "Video", icon: Film, group: "Studio" },
   { id: "3d", label: "3D models", icon: Box, group: "Studio" },

@@ -11,6 +11,7 @@ import CadStudio from "./components/CadStudio";
 import Mesh2MotionStudio from "./components/Mesh2MotionStudio";
 import RgbMocapStudio from "./components/RgbMocapStudio";
 import Integrations from "./components/Integrations";
+import NocaPage from "./components/NocaPage";
 import RefStudio from "./components/RefStudio";
 import RightPanel from "./components/RightPanel";
 import JobBar from "./components/JobBar";
@@ -45,6 +46,7 @@ export default function App() {
         {page === "folder" && <FolderPage />}
         {page === "tasks" && <TaskManager />}
         {page === "integrations" && <Integrations />}
+        {page === "noca" && <NocaPage />}
       </main>
       </div>
       <RightPanel />

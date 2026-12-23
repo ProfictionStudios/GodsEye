@@ -351,3 +351,21 @@ export interface PoolStatus {
   workers?: string[]; skipped?: string[]; rpc?: string[]; started?: number; ready_at?: number; devices?: PoolDevice[];
   layers?: { on_gpu: number; total: number } | null; errors?: string[]; last_line?: string; chat_url?: string | null;
 }
+
+// ---- NVIDIA NOCA computer-use agent: drives a separate Ubuntu VM through WSL (backend/app/noca.py); approvals are the user's
+export interface NocaStatus {
+  installed: boolean; ready: boolean; problems: string[]; version?: string; setup_dir?: string;
+  gateway?: any; router?: any; sandbox?: any; vms?: any[]; linked_vm?: string; routes?: { alias: string; provider: string; model: string }[];
+  services?: Record<string, string>;
+}
+export interface NocaTaskRow { task_id: string; query?: string; created?: number; state?: string; finished?: number }
+export interface NocaTask { task_id: string; state: string | null; status: any; events: any[]; pending: any[]; result: any; query?: string }
+export const noca = {
+  status: () => j<NocaStatus>("/api/noca/status"),
+  tasks: () => j<{ tasks: NocaTaskRow[] }>("/api/noca/tasks"),
+  start: (query: string) => post<{ task_id: string; started: boolean; message?: string }>("/api/noca/tasks", { query }),
+  task: (id: string, after = 0) => j<NocaTask>(`/api/noca/tasks/${encodeURIComponent(id)}?after=${after}`),
+  respond: (id: string, request_id: string, decision?: "approve" | "deny", message?: string) =>
+    post<{ ok: boolean }>(`/api/noca/tasks/${encodeURIComponent(id)}/respond`, { request_id, decision, message }),
+  stop: (id: string) => post<{ ok: boolean }>(`/api/noca/tasks/${encodeURIComponent(id)}/stop`),
+};

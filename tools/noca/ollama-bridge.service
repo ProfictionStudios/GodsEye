@@ -1,0 +1,11 @@
+[Unit]
+Description=NOCA: Windows Ollama (127.0.0.1:11434) inside WSL through Windows interop (no Windows listener)
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/socat TCP-LISTEN:11434,bind=127.0.0.1,reuseaddr,fork EXEC:/mnt/d/GodsEyeTools/noca/scripts/ollama-bridge-exec.sh
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

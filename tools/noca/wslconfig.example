@@ -1,0 +1,12 @@
+# WSL2 settings for NVIDIA NOCA (God's Eye), 23 Dec 2026.
+# NAT networking WITHOUT localhost forwarding: in mirrored mode, or with localhost forwarding on, WSL runs every Linux process under
+# its own seccomp filter (to track ports), and NOCA's OpenShell sandbox then cannot install its seccomp notification filter
+# ("seccomp notification probe: notification launcher disappeared"). Measured: mirrored -> 1 filter on PID 1; this -> 0.
+# Ollama on Windows' 127.0.0.1 is reached through a bridge inside WSL (ollama-bridge user service, Windows interop; nothing listens
+# on Windows): D:\GodsEyeTools\noca\scripts. The previous mirrored file is D:\GodsEyeTools\noca\wslconfig.mirrored.bak.
+# memory: WSL takes up to half the RAM by default; this PC is often near its Windows memory limit, so it is capped.
+[wsl2]
+networkingMode=nat
+localhostForwarding=false
+memory=8GB
+processors=8

@@ -68,6 +68,8 @@ app.include_router(_pipe_api.router)
 from . import cluster as _cluster, clusterpool as _clusterpool   # noqa: E402,F401  GPU pool: worker PCs on your Wi-Fi (llama.cpp RPC), their GPUs
 # and VRAM, and one model run across all of them (/api/cluster/*). clusterpool adds its routes to cluster.router, so it is imported first.
 app.include_router(_cluster.router)
+from . import noca as _noca   # noqa: E402  NVIDIA NOCA computer-use agent on a separate Ubuntu VM, through WSL (/api/noca/*)
+app.include_router(_noca.router)
 app.add_middleware(CORSMiddleware, allow_origins=sorted(C.ALLOWED_ORIGINS), allow_methods=["*"], allow_headers=["*"])
 
 

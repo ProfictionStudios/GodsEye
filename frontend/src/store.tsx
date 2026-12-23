@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { api, type Conversation, type Folder, type Status, type Tasks } from "./api";
 import { applyMotion, applyTheme, savedMotion, savedTheme, type ThemeId } from "./themes";
 
-export type Page = "agents" | "cad" | "m2m" | "mocap" | "code" | "chat" | "image" | "video" | "3d" | "models" | "settings" | "folder" | "tasks" | "integrations" | "refstudio";
+export type Page = "agents" | "noca" | "cad" | "m2m" | "mocap" | "code" | "chat" | "image" | "video" | "3d" | "models" | "settings" | "folder" | "tasks" | "integrations" | "refstudio";
 
 interface Ctx {
   page: Page; setPage: (p: Page) => void;

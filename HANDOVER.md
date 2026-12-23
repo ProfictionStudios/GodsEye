@@ -1,57 +1,56 @@
 # God's Eye: handover
 
-Written automatically 2026-12-22 16:52 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
+Written automatically 2026-12-23 22:39 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
 
 ## 1. Latest requests and result
 
-- **User** (2026-12-17 07:55 UTC): [Image: source: C:\Users\akash\AppData\Local\Temp\claude\d279cdcff0a26baf\53d2fef7-e797-42d6-8215-543f8d006830\images\26.webp]
-- **User** (2026-12-17 11:43 UTC): Something went wrong while you were working. Please continue from where you left off.
-- **User** (2026-12-22 07:22 UTC): tune this and make it to work well i want more responsive model make it to answer well plus the last 3d task remember continue and fix that like tripo kind of quality
-- **User** (2026-12-22 07:44 UTC): This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.
+- **User** (2026-12-23 14:16 UTC): Restarted, continue
+- **User** (2026-12-23 15:51 UTC): I hit my usage limit while you were working, but it has reset now. Please continue from where you left off.
+- **User** (2026-12-23 17:08 UTC): is it done ?
+- **User** (2026-12-23 17:08 UTC): Base directory for this skill: C:\Users\akash\AppData\Local\Claude-Data\claude_pzs8sxrjxfjjc\local-agent-mode-sessions\skills-plugin\54f4afdf-75b1-47b0-a032-853a2bed688d\bf2fe3f2-3e1a-4ec2-aea4-5c2aec317655\skills\computer-use
 
-<system-reminder>
-<tools-used-before-summary>Agent, AskUserQuestion, Bash, CrossSessionMessage, Edit, Glob, Grep, Monitor, PowerShell, Read, SendMessage, SendUserFile, Skill, TaskStop, ToolSearch, WebFetch, WebSearch, Write, mcp__Claude_Browser__browser_batch, mcp__Claude_Browser__computer, mcp__Claude_Browser__find, mcp__Claude_Browser__form_input, mcp__Claude_Browser__get_page_text, mcp__Claude_Browser__javascript_tool, mcp__Claude_Browser__ …
+# Computer use (desktop control)
 
-**Claude's latest message** (2026-12-22 11:22 UTC):
+Computer use lets Claude take screenshots of the person's desktop and control it with mouse clicks, keyboard input, and scrolling, through the Claude desktop app. Its tools are named `mcp__computer-use__*` (for example `request_access`, `screenshot`) when the session runs inside the desktop app, and `mcp__remote-devices__computer_*` (fo …
 
-> Texture fixes are in. All 308 backend tests pass, and it's pushed to GitHub (62cef17).
+**Claude's latest message** (2026-12-23 17:09 UTC):
+
+> No, not done yet. My part on the Windows and WSL side is finished and tested, but the VM part is waiting on you.
 > 
-> **What changed:** after every texture bake, God's Eye now spreads each map's colours outward past the edges of its UV islands. This covers colour, normal, roughness, metallic and occlusion. When a game engine shows the model at a smaller texture size, black background no longer bleeds into the edges. The picture I sent shows the rock chest before and after.
+> **Done and tested**
+> - **WSL side:** Ubuntu in WSL with Docker, NOCA's gateway and its sandbox all run.
+> - **Model:** NOCA uses your local gemma4. A screenshot-and-click test hit the right button.
 > 
-> Share of texels more than 5% off, before → after:
+> **Not done yet**
+> - **VM not on the network:** "noca-target" is running, but it has never appeared on the network, so Ubuntu probably isn't installed in it yet. I can't see its window myself: it was opened with admin rights, so it's out of my reach.
+> - **Still to do after that:** connect NOCA to the VM, add NOCA to God's Eye, and run a first real task.
 > 
-> | Map | 64 px | 32 px |
-> |---|---|---|
-> | Base colour | 15.2% → 3.6% | 23.7% → 2.3% |
-> | Roughness | 10.7% → 0% | 18.3% → 0% |
-> | Occlusion | 21.3% → 10.7% | 33.9% → 10.1% |
+> **In the VM window, please:**
+> 1. Finish the Ubuntu installer: **Install Ubuntu**, keep the defaults, then **Erase disk and install**. That only erases the VM's own empty virtual disk.
+> 2. Choose your own username and password, and tick **Log in automatically** if it's offered.
+> 3. Click **Restart now**, log in, open **Terminal**, and paste:
 > 
-> - **Seam blending:** I also built a blend across UV seams, but it made the seams worse on the rock, so it's off.
-> - **Waiting for you:** rock texture v2 (`44d43ace4ef94d6e`) needs your approval in the app. After that, re-export it for Unity.
+> ```
+> sudo apt update && sudo apt install -y openssh-server && gsettings set org.gnome.desktop.session idle-delay 0 && gsettings set org.gnome.desktop.screensaver lock-enabled false && hostname -I
+> ```
 > 
-> **For Tripo-like quality, the missing piece is a model that paints a new texture onto your existing mesh** from a prompt or reference picture. God's Eye can't do that today: TRELLIS.2 only textures shapes it generates itself.
+> 4. Send me the IP it prints (it looks like 172.30.x.x).
 > 
-> **Hunyuan3D 2.1 Paint** is the best local option I found:
-> - **What it makes:** colour, metallic and roughness maps on an existing mesh. Several reviews rate it the strongest open texturing model.
-> - **Your 3090:** Tencent says texturing needs about 21 GB of VRAM, so it fits on the 3090 alone.
-> - **Licence:** it doesn't cover the EU, UK or South Korea. You're outside those, so it's fine for you.
-> - **Download size:** I'll confirm it before downloading. One install guide says to plan for about 40 GB free.
+> Is the VM still installing, or are you done and have the IP?
 > 
-> Sources: [Tencent's Hunyuan3D-2.1 README](https://raw.githubusercontent.com/Tencent-Hunyuan/Hunyuan3D-2.1/main/README.md), [Hunyuan3D 2.1 paper](https://arxiv.org/abs/2506.15442), [Hunyuan3D 2.5 paper](https://arxiv.org/pdf/2506.16504), [Hunyuan3D vs TRELLIS.2 comparison](https://triposr.org/blog/hunyuan3d-vs-trellis), [install guide](https://github.com/ethanstoner/Hunyuan3D-2.1-Complete-Install-Guide).
-> 
-> Separately, [God's Eye desktop EXE and setup wizard](#local_a91a0fd9-e60a-4b3c-beba-7b671a6d67f2) is still waiting for you to sign in to the GitHub CLI in its [GitHub CLI sign-in](#terminal/c3) tab before it can publish the EXEs.
-> 
-> Should I download Hunyuan3D 2.1 Paint and add it to the Textures workspace? Yes, or not now.
+> Where is the Ubuntu install in the VM window?
 
 ## 2. State right now
 
 - **Backend** http://127.0.0.1:8700 is up. Jobs: 0 running, 0 queued.
 - **Git** branch `main`. Uncommitted: 
 ```
+ M HANDOVER.md
  m vendor/mesh2motion-app
 ```
 - **Last commits**
 ```
+7eb5262 Textures: Hunyuan3D 2.1 Paint, a local AI painter on the approved UVs (Batch 4 part 1)
 62cef17 Textures: pad every baked map past its UV islands (Batch 5 part 1)
 ff62cb3 Automatic chat model: gemma4 (about 2x faster, nearly the same quality)
 ea9e739 Dependencies list: the Ollama models in use since 15 Dec
@@ -59,7 +58,6 @@ ea9e739 Dependencies list: the Ollama models in use since 15 Dec
 8553248 Thinking slider starts at 4K/8K; "Legacy slider" checkbox for the old even steps
 52e91fd Chat answers start as fast as Ollama: no per-call delays, no reloads, warm-up, streamed King draft
 40862a9 Thinking slider dot = the level measured best per model; every model's thinking capped
-423dfb8 Thinking slider: a different context on every level, best-results marker, auto-switch on model pick
 ```
 - **Newest pipeline projects** (name, where it stands, id):
   - rock: Textures: Waiting for approval (`52322978a36f4452`)
@@ -78,7 +76,7 @@ ea9e739 Dependencies list: the Ollama models in use since 15 Dec
 | 1 | Audit and texture-artefact diagnosis | **Done** 23 Nov 2026. Two measured causes: black / glossy empty texture space bleeding through mipmaps, and 508 UV islands with seam colour jumps. Normal map, import settings and LOD UVs ruled out |
 | 2 | New Model workspace (reference + configuration, agent and generation model, untextured by default) | **Done** 23 Nov 2026, tested live. The main 3D screen has New model, search, and Recent / Projects / Library / References. The New Model workspace has the Reference panel (image, multi-view, text; drop, click or paste) and the Configuration panel (agent, generation model, mode, variants, drawn-view resolution, polygon target for Smart Mesh, textures off by default, Advanced folded). The agent is chosen per workspace (`pipeline/agent.py`), separate from the generation model. Live: the chest picture was pasted, Generate pressed; the reference passed 5 checks and was approved; local Qwen (qwen3.8:27b) wrote the spec; TRELLIS.2 made the HD mesh in 8 min 39 s (12 checks, every gate passed); it opened in Solid. See [test results](GODSEYE_TEST_RESULTS.md) |
 | 3 | Geometry and topology (manual / automatic operations, Blender optimisation, polygon presets) | **Done** 15 Dec 2026, tested live (architecture §3.17).<br>• **New Optimise stage** (`optimise_mesh.py`): merge by distance, degenerate faces, loose pieces, normals, limited dissolve, planar, decimation to a target, voxel remesh only when asked. Every result is a new version, measured both ways against its input.<br>• **Polygon presets** Original / 500K / 100K / 30K / 5K, editable.<br>• **Geometry tab**: Manual (default) or Automatic preset (approves only passing steps, stops at the first failure).<br>• **Viewer looks**: Normals, Faces, X-ray.<br>• **Workspace tabs** in the project view.<br>• **TRELLIS.2 "Geometry only"**: Davency 4 min 31 s instead of 7 min 43 s on the chest.<br>Live test project `f7c0ce2b82964656`: automatic inspect → repair (2 open + 1 non-manifold edge → 0) → optimise 699,304 → 100,000 triangles (p95 0.092 mm); manual Low poly 100,000 → 5,000 in 4.2 s (p95 1.07 mm) |
-| 4 | Textures workspace | Not started |
+| 4 | Textures workspace | **Part 1 done** 23 Dec 2026: a local AI texture painter. **Hunyuan3D 2.1 Paint** (Tencent; downloaded with the user's yes: paint model 6.4 GB, DINOv2-giant 4.3 GB, Real-ESRGAN 64 MB) is a third option in Generate textures (`HunyuanPaint` in `pipeline/providers.py`, `pipeline/hy3dpaint.py`, runner `hy3dpaint_run.py`). It paints albedo, metallic and roughness from the approved reference picture (cut out with BiRefNet first) **onto the approved UVs**: Tencent's remesh and xatlas re-unwrap are skipped, the normal map and occlusion are still baked from the HD surface, every map is padded and checked. Own environment under `D:\GodsEyeTools\hy3dpaint` (Python 3.11, PyTorch 2.8 cu128; rasteriser built with VS 2022 + CUDA 12.5 after two Windows source fixes); installable from Settings > Dependencies. Memory: Tencent's loaders built the UNet in float32 and DINOv2 in float32 and crashed the PC at its Windows commit limit; the runner builds them in float16 (same weights). Rock chest, texture **v3 `b8cc78540d8542fd`** (waits for the user): 57.5 s, peak 13.0 GB VRAM and 29 GB RAM, painted at 2048 px and scaled to 4096; clearly more wood detail than the bake (v2), but brass still paler than the reference and full-resolution seams p95 0.18 (bake: 0.017). Evidence: `evidence/rock_paint_v2_vs_v3.png`. Left: prompt input, per-map previews, history UI |
 | 5 | Texture fixing (padding, seams, maps, shadow removal) | **Part 1 done** 22 Dec 2026: push-pull padding of every baked map (base colour, normal re-normalised, ORM and the separate occlusion / roughness / metallic files), after every bake (`process.py` `pad_image`, report `fix`). Rock chest re-baked as texture v2 (waits for the user's approval): island texels more than 5% off at the 64 px mip, base colour 15.2% → 3.6%, smoothness 10.7% → 0%, occlusion 21.3% → 10.7%; at 32 px base colour 23.7% → 2.3% ([picture](evidence/rock_padding_before_after.png)). Seams: measured at the real 4096 px they were already continuous (p95 0.017); the 0.135 came from the 512 px check mixing in empty texels. A seam blend was built and measured, made it slightly worse (0.022), and is off by default (`seam_blend`). Still to do: per-map corrections, before / after in the UI, shadow and lighting removal |
 | 6 | Sliced and non-sliced generation | Not started |
 | 7 | Export (LODs, texture downscaling, parts) | Not started |
@@ -105,13 +103,18 @@ ea9e739 Dependencies list: the Ollama models in use since 15 Dec
   - `comfy.geometry_only`;
   - `GeometryWorkspace.tsx`, the workspace tabs in `AssetPipeline.tsx`, and the new looks in `InspectViewer.tsx` / `ModelViewer.tsx`.
 
-**Next: Batch 4 (Textures workspace)**
+**Batch 4 part 1 (23 Dec 2026): Hunyuan3D 2.1 Paint, a local AI texture painter**, is the third option in Generate textures. It paints
+onto the approved UVs from the reference picture; see the progress table. Rock chest texture v3 `b8cc78540d8542fd` waits for the user.
+Its two measured flaws are issue #66 (seams between painted views) and #67 (pale brass).
+
+**Next: the rest of Batch 4 (Textures workspace)**
 - a large prompt and a separate reference-image upload, passed as real image inputs;
 - Generate and Regenerate, both keeping the geometry and UVs;
 - per-map previews and per-map regeneration where a backend can;
 - texture history.
 
-A text-prompted texture generator is still missing locally (audit §2): research it first, and download nothing without the user's yes.
+A text-prompted texture generator is still missing locally (Hunyuan3D 2.1 Paint follows a picture, not a prompt): a prompt can go
+through MiniMax H3 (draw the picture first), then the painter. Download nothing without the user's yes.
 
 **Automatic handover:** `HANDOVER.md` at the repo root is rewritten after every turn by a Stop hook (`scripts/update_handover.py`, in the user's `~/.claude/settings.json`). It copies this section, the progress table and the newest issues, so keep them current.
 
@@ -127,14 +130,14 @@ A text-prompted texture generator is still missing locally (audit §2): research
 
 | # | Issue | Why it is open | Planned |
 |---|---|---|---|
+| 67 | Brass and gold come out pale cream instead of the reference's saturated gold, in Hunyuan3D 2.1 Paint (rock chest v3) and in the bake (v2) | The painted albedo of metal is delit and desaturated | Measure the metal texels' hue against the reference's metal pixels; correct hue and saturation of metallic texels only |
+| 66 | Hunyuan3D 2.1 Paint leaves colour seams where different painted views meet (rock chest v3: full-resolution seam p95 0.18; the bake had 0.017); a lighter strip on the back of the lid | Each view is painted separately; Tencent's blend is a weighted average per texel | Try 8-9 views, the seam blend (`seam_blend`, off by default) on painted textures only, then measure again |
 | 65 | Planar and limited dissolve can split a mesh into pieces (the chest: 1 → 2), measured and reported but not gated | A dissolve merges faces only by angle | Gate "pieces not more than before" for dissolves, or weld after them |
 | 64 | The main 3D screen's thumbnail of a textures-off project is the generator's own coloured preview | The HD mesh's preview comes from the generation job | Render a Solid (clay) thumbnail when textures are off |
 | 63 | **Texture artefacts in Unity** (the rock chest; redesign audit): empty UV space is black, glossy and fully occluded beyond the 16 px bake margin and bleeds through mipmaps (11–15% of island texels wrong at 64 px). 508 UV islands give seam colour jumps (p95 0.135) | Diagnosed in redesign Batch 1. **Fixed for every new bake** (redesign Batch 5, 22 Dec 2026): every map's empty space is push-pull padded; base c… |
 | 62 | Tests can write the real `settings.json`: `conftest.py` isolates the databases, not the settings file | New tests redirect `C.SETTINGS_FILE` themselves | Add an autouse fixture for the settings file |
 | 61 | Registry models appear in the agent list by their key (`ollama/qwen3.6:27b`) | The registry has no display name for them | Show the provider's model name |
 | 60 | CLI agents (Claude Code, Codex, Kimi, Gemini CLI, OpenCode) get text only: reference pictures are not sent to them | Their read-only CLI runs take a prompt | Say so in every answer (done); pass picture files where a CLI can read them safely |
-| 59 | Agent selector only in New Model so far; texture, rig and other workspaces store a choice but have no dropdown yet | Redesign Batch 9 | One `AgentSelect` per workspace |
-| 58 | ~~TRELLIS.2 always decodes its texture~~ **Addressed in redesign Batch 3:** New Model's "Geometry only" prunes the texture branch (`comfy.geometry_only`). "Off" stays the default because TRELLIS's colours are the Textures step's best all-sided source | — | Revisit when Batch 4 brings a texture generator that does not need them |
 
 ## 4. Where things are
 
