@@ -359,7 +359,7 @@ export interface NocaStatus {
   services?: Record<string, string>;
 }
 export interface NocaTaskRow { task_id: string; query?: string; created?: number; state?: string; finished?: number }
-export interface NocaTask { task_id: string; state: string | null; status: any; events: any[]; pending: any[]; result: any; query?: string }
+export interface NocaTask { task_id: string; state: string | null; status: any; events: any[]; pending: any[]; result: any; answer?: string | null; query?: string }
 export const noca = {
   status: () => j<NocaStatus>("/api/noca/status"),
   tasks: () => j<{ tasks: NocaTaskRow[] }>("/api/noca/tasks"),

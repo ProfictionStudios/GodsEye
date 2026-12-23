@@ -3,10 +3,13 @@ a SEPARATE Ubuntu desktop (never this PC's own desktop). Set up on 23 Dec 2026 (
   - WSL distro "noca" (Ubuntu 26.04, user noca): Docker, NOCA's gateway (OpenShell) and model router (127.0.0.1:8090, user services)
   - sandbox "godseye": the agent runs in it, isolated (Landlock, seccomp, egress allowlist); tool calls that change the target wait
     for the user's approval
-  - models: the router sends both NOCA roles (planning, general / screenshots) to Ollama's gemma4 on this PC, through the
-    ollama-bridge user service (WSL runs in NAT mode without localhost forwarding: with it, WSL's own seccomp filter breaks
-    OpenShell's sandbox)
-  - target: the Hyper-V VM "noca-target" (Ubuntu desktop, SSH), registered with `noca vm add` and linked to the sandbox
+  - models: the router sends both NOCA roles (planning, general / screenshots) to Ollama's qwen3.8:27b on this PC, with NOCA's
+    compatibility settings for it (0-1000 click grid, JSON repair, simplified planner schema; gemma4 failed NOCA's planner schema
+    three times), through the ollama-bridge user service (WSL runs in NAT mode without localhost forwarding: with it, WSL's own
+    seccomp filter breaks OpenShell's sandbox)
+  - target: the Hyper-V VM "noca-target" (Ubuntu 24.04 desktop, installed unattended), registered with `noca vm add` at
+    172.17.0.1:2222 (bridges in WSL; not 127.0.0.1, which inside the sandbox's own network namespace is the sandbox itself)
+First real task, 24 Dec 2026: "describe the desktop" completed (plan, screenshot, image analysis, self-check), matching the VM.
 God's Eye talks to it through `wsl.exe -d noca` (a bash script on stdin: the task text never goes through Windows command-line
 quoting). WSL stops a distro about 45 s after its last process; while NOCA is in use God's Eye keeps it awake with one idle process,
 ended after IDLE_STOP seconds without a NOCA call. Approvals are the user's: God's Eye never pre-approves tools.
@@ -206,9 +209,40 @@ def start_task(query: str) -> dict:
     # never --approve-tools: every action that changes the target waits for the user's approval in God's Eye
     rc, out, err = run(f"noca task start {SANDBOX} --task-id {tid} --query {shlex.quote(query)}\n", 180)
     if rc != 0:
-        raise NocaError(_clean(err or out) or "NOCA could not start the task")
+        # seen 24 Dec 2026: the start answered "unsupported_schema" although the task had started; it counts if NOCA knows it
+        st = _part(run(f"noca task status {SANDBOX} --task-id {tid} -o json 2>&1\n", 60)[1])
+        if not (isinstance(st, dict) and (st.get("state") or st.get("status")) and "error" not in st):
+            raise NocaError(_clean(err or out) or "NOCA could not start the task")
+        out = f"started (NOCA also said: {_clean(err or out)})"
     _save_task(tid, {"query": query, "created": time.time()})
     return {"task_id": tid, "started": True, "message": _clean(out)}
+
+
+def summarize_event(e: dict) -> str:
+    """One readable line for an event (the raw event stays available)."""
+    d = e.get("data") or {}
+    kind = d.get("event") or e.get("kind") or e.get("type") or ""
+    if d.get("event") == "model_response":
+        bits = []
+        for p in (d.get("response") or {}).get("parts") or []:
+            if p.get("tool_name"):
+                bits.append(f"-> {p['tool_name']} {json.dumps(p.get('args'))[:160] if not isinstance(p.get('args'), str) else p['args'][:160]}")
+            elif p.get("content") and not bits:
+                bits.append(str(p["content"]).replace("\n", " ")[:220])
+        return f"{d.get('phase') or 'model'}: " + " ".join(bits)
+    if d.get("event") == "model_request":
+        return f"{d.get('phase') or 'model'}: asking the model"
+    if d.get("event") in ("tool_started", "tool_finished", "tool_error"):
+        a = d.get("arguments")
+        return f"{d['event'].replace('_', ' ')}: {d.get('tool') or ''} {json.dumps(a)[:120] if a else ''}{' ' + str(d.get('error')) if d.get('error') else ''}".strip()
+    if d.get("error"):
+        return f"{kind}: {d.get('error')}"
+    if e.get("kind") == "request_queued":
+        return f"waiting for you: {d.get('kind') or 'request'}"
+    if e.get("kind") == "progress":
+        cp = d.get("checkpoint") or {}
+        return f"progress: step {cp.get('attempted', '?')}"
+    return kind
 
 
 def task_state(tid: str, after: int = 0) -> dict:
@@ -230,8 +264,21 @@ def task_state(tid: str, after: int = 0) -> dict:
         except NocaError as e:
             res = {"error": str(e)}
         _save_task(tid, {"state": state, "finished": time.time()})
+    answer = None
+    if isinstance(res, dict):
+        fin = res.get("final") or {}
+        answer = (fin.get("conclusion") or fin.get("answer") or fin.get("summary")) if isinstance(fin, dict) else str(fin)
+    for e in events or []:
+        if isinstance(e, dict):
+            e["summary"] = summarize_event(e)
+    for r in pending or []:
+        if isinstance(r, dict):
+            pl = r.get("payload") or {}
+            r["question"] = r.get("question") or pl.get("question") or pl.get("message") or pl.get("summary")
+            r["tool"] = r.get("tool") or pl.get("tool") or pl.get("tool_name")
+            r["arguments"] = r.get("arguments") or pl.get("arguments") or pl.get("args")
     return {"task_id": tid, "state": state, "status": st, "events": events or [], "pending": pending or [], "result": res,
-            "query": _tasks().get(tid, {}).get("query")}
+            "answer": answer, "query": _tasks().get(tid, {}).get("query")}
 
 
 def respond(tid: str, request_id: str, decision: str | None = None, message: str | None = None) -> dict:

@@ -97,3 +97,20 @@ def test_task_state_reads_events_and_pending_requests(fake):
     t = noca.task_state("ge-1-2", after=3)
     assert "--after 3" in calls[-1] and t["state"] == "waiting_for_input" and t["events"][0]["seq"] == 4
     assert t["pending"][0]["request_id"] == "r1" and t["result"] is None
+
+
+def test_answer_event_lines_and_questions_from_a_real_shape(fake):
+    """The shapes NOCA 0.0.2 really returned on 24 Dec 2026 (first task on the VM)."""
+    calls, out = fake
+    ev = [{"seq": 74, "kind": "audit", "data": {"event": "model_response", "phase": "executor", "response": {"parts": [
+              {"content": "Let me capture a screenshot."}, {"tool_name": "computer", "args": {"action": "screenshot"}}]}}},
+          {"seq": 76, "kind": "audit", "data": {"event": "tool_finished", "tool": "computer", "arguments": {"action": "screenshot"}}},
+          {"seq": 56, "kind": "request_queued", "data": {"kind": "input", "request_id": "request-1"}}]
+    fb = [{"id": "request-1", "kind": "input", "payload": {"question": "A target service is unavailable.", "request_id": "request-1"},
+           "request_id": "request-1", "status": "pending"}]
+    out["text"] = "\n@@NOCA@@\n".join([json.dumps({"state": "awaiting_feedback"}), json.dumps({"events": ev}), json.dumps(fb)])
+    t = noca.task_state("ge-20261224-033547-fd35")
+    lines = [e["summary"] for e in t["events"]]
+    assert lines[0].startswith("executor: Let me capture") and '-> computer {"action": "screenshot"}' in lines[0]
+    assert lines[1].startswith("tool finished: computer") and lines[2] == "waiting for you: input"
+    assert t["pending"][0]["question"] == "A target service is unavailable." and t["answer"] is None

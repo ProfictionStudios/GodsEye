@@ -1,44 +1,28 @@
 # God's Eye: handover
 
-Written automatically 2026-12-23 22:39 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
+Written automatically 2026-12-23 23:34 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
 
 ## 1. Latest requests and result
 
-- **User** (2026-12-23 14:16 UTC): Restarted, continue
-- **User** (2026-12-23 15:51 UTC): I hit my usage limit while you were working, but it has reset now. Please continue from where you left off.
 - **User** (2026-12-23 17:08 UTC): is it done ?
 - **User** (2026-12-23 17:08 UTC): Base directory for this skill: C:\Users\akash\AppData\Local\Claude-Data\claude_pzs8sxrjxfjjc\local-agent-mode-sessions\skills-plugin\54f4afdf-75b1-47b0-a032-853a2bed688d\bf2fe3f2-3e1a-4ec2-aea4-5c2aec317655\skills\computer-use
 
 # Computer use (desktop control)
 
 Computer use lets Claude take screenshots of the person's desktop and control it with mouse clicks, keyboard input, and scrolling, through the Claude desktop app. Its tools are named `mcp__computer-use__*` (for example `request_access`, `screenshot`) when the session runs inside the desktop app, and `mcp__remote-devices__computer_*` (fo …
+- **User** (2026-12-23 17:09 UTC): Still installing
+- **User** (2026-12-23 18:03 UTC): Still installing
 
-**Claude's latest message** (2026-12-23 17:09 UTC):
+**Claude's latest message** (2026-12-23 18:04 UTC):
 
-> No, not done yet. My part on the Windows and WSL side is finished and tested, but the VM part is waiting on you.
+> No problem, take your time. I'm now watching the VM's network for up to 3 hours, so you don't need to send me the IP.
 > 
-> **Done and tested**
-> - **WSL side:** Ubuntu in WSL with Docker, NOCA's gateway and its sandbox all run.
-> - **Model:** NOCA uses your local gemma4. A screenshot-and-click test hit the right button.
+> When the install finishes:
+> 1. Log in to the VM.
+> 2. Open Terminal.
+> 3. Paste the setup line from before. It installs SSH and stops the screen locking.
 > 
-> **Not done yet**
-> - **VM not on the network:** "noca-target" is running, but it has never appeared on the network, so Ubuntu probably isn't installed in it yet. I can't see its window myself: it was opened with admin rights, so it's out of my reach.
-> - **Still to do after that:** connect NOCA to the VM, add NOCA to God's Eye, and run a first real task.
-> 
-> **In the VM window, please:**
-> 1. Finish the Ubuntu installer: **Install Ubuntu**, keep the defaults, then **Erase disk and install**. That only erases the VM's own empty virtual disk.
-> 2. Choose your own username and password, and tick **Log in automatically** if it's offered.
-> 3. Click **Restart now**, log in, open **Terminal**, and paste:
-> 
-> ```
-> sudo apt update && sudo apt install -y openssh-server && gsettings set org.gnome.desktop.session idle-delay 0 && gsettings set org.gnome.desktop.screensaver lock-enabled false && hostname -I
-> ```
-> 
-> 4. Send me the IP it prints (it looks like 172.30.x.x).
-> 
-> Is the VM still installing, or are you done and have the IP?
-> 
-> Where is the Ubuntu install in the VM window?
+> Once SSH answers, I'll connect the VM to NOCA. One step is yours after that: typing the VM's password once, in a terminal tab I'll open for you.
 
 ## 2. State right now
 
@@ -50,6 +34,7 @@ Computer use lets Claude take screenshots of the person's desktop and control it
 ```
 - **Last commits**
 ```
+91cfd7f Computer agent: NVIDIA NOCA on its own Ubuntu VM, through WSL, local gemma4
 7eb5262 Textures: Hunyuan3D 2.1 Paint, a local AI painter on the approved UVs (Batch 4 part 1)
 62cef17 Textures: pad every baked map past its UV islands (Batch 5 part 1)
 ff62cb3 Automatic chat model: gemma4 (about 2x faster, nearly the same quality)
@@ -57,7 +42,6 @@ ea9e739 Dependencies list: the Ollama models in use since 15 Dec
 262a38f Legacy slider checkbox switches the sizes instantly and says what each state gives
 8553248 Thinking slider starts at 4K/8K; "Legacy slider" checkbox for the old even steps
 52e91fd Chat answers start as fast as Ollama: no per-call delays, no reloads, warm-up, streamed King draft
-40862a9 Thinking slider dot = the level measured best per model; every model's thinking capped
 ```
 - **Newest pipeline projects** (name, where it stands, id):
   - rock: Textures: Waiting for approval (`52322978a36f4452`)

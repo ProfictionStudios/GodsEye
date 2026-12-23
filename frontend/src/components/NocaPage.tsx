@@ -122,14 +122,14 @@ function TaskView({ id, onChanged }: { id: string; onChanged: () => void }) {
         );
       })}
 
-      {t?.result && <div className="mt-3 rounded-md bg-white/5 p-3 text-[12px]"><div className="mb-1 font-medium">Result</div>
-        <div className="whitespace-pre-wrap">{text(t.result)}</div></div>}
+      {(t?.answer || t?.result) && <div className="mt-3 rounded-md bg-white/5 p-3 text-[12px]"><div className="mb-1 font-medium">Result</div>
+        <div className="whitespace-pre-wrap">{t.answer ?? text(t.result)}</div></div>}
 
       <div className="mt-3 max-h-[46vh] overflow-auto rounded-md bg-black/20 p-2 font-mono text-[11px] leading-relaxed">
         {events.length === 0 && <div className="text-faint">{running ? "Waiting for NOCA's first step..." : "No events."}</div>}
         {events.map((e, i) => (
           <div key={`${seqOf(e)}-${i}`} className="border-b border-white/5 py-0.5">
-            <span className="text-faint">{seqOf(e)} </span><span className="text-gold">{e?.type ?? e?.kind ?? e?.event ?? ""} </span>{text(e?.data ?? e?.payload ?? e).slice(0, 600)}
+            <span className="text-faint">{seqOf(e)} </span>{e?.summary ? e.summary : <><span className="text-gold">{e?.type ?? e?.kind ?? ""} </span>{text(e?.data ?? e).slice(0, 600)}</>}
           </div>
         ))}
       </div>

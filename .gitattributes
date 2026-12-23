@@ -1,3 +1,4 @@
 cluster/*.bat text eol=crlf
 tools/noca/*.sh text eol=lf
 tools/noca/*.service text eol=lf
+tools/noca/*.toml text eol=lf
