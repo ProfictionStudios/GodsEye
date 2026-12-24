@@ -10,6 +10,10 @@ a SEPARATE Ubuntu desktop (never this PC's own desktop). Set up on 23 Dec 2026 (
   - target: the Hyper-V VM "noca-target" (Ubuntu 24.04 desktop, installed unattended), registered with `noca vm add` at
     172.17.0.1:2222 (bridges in WSL; not 127.0.0.1, which inside the sandbox's own network namespace is the sandbox itself)
 First real task, 24 Dec 2026: "describe the desktop" completed (plan, screenshot, image analysis, self-check), matching the VM.
+The VM is started on demand (the user's choice, 24 Dec 2026): God's Eye starts it with Hyper-V when a task starts (the user's
+account is in "Hyper-V Administrators"), starts NOCA's controllers on it (they do not start at boot), and shuts it down after
+IDLE_STOP seconds without a NOCA call if God's Eye started it. The bridges find the VM's IP from its static MAC (Hyper-V's Default
+Switch changes its address range at every Windows start).
 God's Eye talks to it through `wsl.exe -d noca` (a bash script on stdin: the task text never goes through Windows command-line
 quoting). WSL stops a distro about 45 s after its last process; while NOCA is in use God's Eye keeps it awake with one idle process,
 ended after IDLE_STOP seconds without a NOCA call. Approvals are the user's: God's Eye never pre-approves tools.
@@ -32,6 +36,7 @@ from . import config as C
 
 DISTRO = "noca"
 SANDBOX = "godseye"
+VM = "noca-target"
 SETUP_DIR = Path(r"D:\GodsEyeTools\noca")
 IDLE_STOP = 15 * 60
 NO_WINDOW = 0x08000000
@@ -40,6 +45,7 @@ TASK_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{2,63}$")
 _lock = threading.Lock()
 _keep: subprocess.Popen | None = None
 _last_use = 0.0
+_vm_started_by_us = False
 
 
 class NocaError(RuntimeError):
@@ -114,6 +120,67 @@ def _clean(s: str) -> str:
     return " ".join(lines)[-600:]
 
 
+# ------------------------------------------------------------------ the VM (Hyper-V)
+def _ps(cmd: str, timeout: int = 60) -> tuple[int, str]:
+    p = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=timeout, creationflags=NO_WINDOW)
+    return p.returncode, (p.stdout + p.stderr).strip()
+
+
+def vm_state() -> dict:
+    """{"state": "Running" | "Off" | ..., "error": "..."}; without the Hyper-V Administrators group in effect Get-VM is refused."""
+    try:
+        rc, out = _ps(f"(Get-VM -Name '{VM}' -ErrorAction Stop).State", 30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {"state": None, "error": str(e)}
+    if rc == 0 and out:
+        return {"state": out.splitlines()[-1].strip()}
+    if "permission" in out.lower():
+        return {"state": None, "error": "God's Eye may not manage the VM yet: sign out of Windows and back in once "
+                                       "(your account was added to Hyper-V Administrators on 24 Dec 2026)"}
+    return {"state": None, "error": _clean(out) or "Hyper-V did not answer"}
+
+
+def vm_start(wait: int = 240) -> dict:
+    """Start the VM if it is off, wait until NOCA reaches it over SSH, then make sure NOCA's controllers run on it."""
+    global _vm_started_by_us
+    st = vm_state()
+    if st.get("error"):
+        # Hyper-V cannot be asked (group not in effect yet): go on if the VM answers anyway (started by hand or still running)
+        rc, out, err = run(f"noca vm test {VM} >/dev/null 2>&1 && echo SSH_OK\n", 60)
+        if "SSH_OK" not in out:
+            raise NocaError(f"the VM is not reachable and God's Eye cannot start it: {st['error']}")
+        st = {"state": "Running"}
+    if st.get("state") not in ("Running",):
+        rc, out = _ps(f"Start-VM -Name '{VM}' -ErrorAction Stop", 120)
+        if rc != 0:
+            raise NocaError(f"Hyper-V could not start the VM: {_clean(out)}")
+        _vm_started_by_us = True
+    end = time.time() + wait
+    while True:
+        rc, out, err = run(f"noca vm test {VM} >/dev/null 2>&1 && echo SSH_OK\n", 60)
+        if "SSH_OK" in out:
+            break
+        if time.time() > end:
+            raise NocaError("the VM did not answer over SSH in time (it may still be starting; try again in a minute)")
+        time.sleep(8)
+    svc = noca_json(f"vm services status {VM}", 90)
+    if not all(s.get("ready") for s in (svc.get("services") or [{}])):
+        rc, out, err = run(f"noca vm services start {VM} >/dev/null 2>&1; noca vm services status {VM} -o json\n", 180)
+        svc = _part(out)
+    return {"state": "Running", "services": svc.get("services") if isinstance(svc, dict) else None,
+            "started_by_god_s_eye": _vm_started_by_us}
+
+
+def vm_stop() -> dict:
+    global _vm_started_by_us
+    rc, out = _ps(f"Stop-VM -Name '{VM}' -ErrorAction Stop", 180)   # a clean shutdown through Hyper-V's integration services
+    if rc != 0:
+        raise NocaError(f"Hyper-V could not shut the VM down: {_clean(out)}")
+    _vm_started_by_us = False
+    return {"state": "Off"}
+
+
 # ------------------------------------------------------------------ keeping WSL awake while NOCA is used
 def keep_awake() -> None:
     global _keep, _last_use
@@ -127,14 +194,25 @@ def keep_awake() -> None:
                 _keep = None
 
 
+def _running_tasks() -> list[str]:
+    return [k for k, v in _tasks().items() if not v.get("finished")]
+
+
 def _idle_watch() -> None:
     global _keep
     while True:
         time.sleep(60)
+        idle = False
         with _lock:
-            if _keep is not None and _keep.poll() is None and time.time() - _last_use > IDLE_STOP:
+            idle = time.time() - _last_use > IDLE_STOP
+            if _keep is not None and _keep.poll() is None and idle:
                 _keep.terminate()          # the only process God's Eye started for this; WSL then stops the distro when idle
                 _keep = None
+        if idle and _vm_started_by_us and not _running_tasks():
+            try:
+                vm_stop()                  # only a VM God's Eye started, after IDLE_STOP without any NOCA call
+            except Exception:  # noqa
+                pass
 
 
 threading.Thread(target=_idle_watch, daemon=True, name="noca-idle").start()
@@ -142,6 +220,9 @@ threading.Thread(target=_idle_watch, daemon=True, name="noca-idle").start()
 
 # ------------------------------------------------------------------ status
 STATUS_SCRIPT = """
+# WSL may have just started: the gateway needs a few seconds, the sandbox about 20 s more
+for i in $(seq 1 20); do noca gateway status -o json 2>/dev/null | grep -q '"status": "connected"' && break; sleep 2; done
+for i in $(seq 1 15); do noca sandbox list -o json 2>/dev/null | grep -q '"state": "ready"' && break; sleep 2; done
 noca gateway status -o json 2>&1; echo '@@NOCA@@'
 noca router status -o json 2>&1; echo '@@NOCA@@'
 noca sandbox list -o json 2>&1; echo '@@NOCA@@'
@@ -168,6 +249,7 @@ def status() -> dict:
     gw, router, sbl, vms, routes = (_part(parts[i]) for i in range(5))
     services = parts[5].split()
     version = parts[6].strip()
+    vm = vm_state()
     sb = next((s for s in (sbl.get("sandboxes") or []) if s.get("name") == SANDBOX), None) if isinstance(sbl, dict) else None
     linked = (sb or {}).get("linked_vm") or (sb or {}).get("vm") or ""
     vm_list = vms.get("vms") if isinstance(vms, dict) else []
@@ -187,7 +269,12 @@ def status() -> dict:
         problems.append("the sandbox is not linked to the target desktop yet")
     if services[:2] != ["active", "active"]:
         problems.append("the Ollama bridge or router service is not active: " + " ".join(services))
-    return {"installed": True, "ready": not problems, "problems": problems, "version": version,
+    notes = []
+    if vm.get("error"):
+        notes.append(vm["error"])
+    elif vm.get("state") != "Running":
+        notes.append(f"the VM is {(vm.get('state') or 'unknown').lower()}: it starts with the next task (about 1-2 minutes)")
+    return {"installed": True, "ready": not problems, "problems": problems, "notes": notes, "vm": vm, "version": version,
             "gateway": gw, "router": router, "sandbox": sb, "vms": vm_list, "linked_vm": linked, "routes": route_list,
             "services": dict(zip(["ollama-bridge", "noca-router"], services[:2])), "setup_dir": str(SETUP_DIR)}
 
@@ -205,6 +292,7 @@ def start_task(query: str) -> dict:
         raise NocaError("say what NOCA should do")
     if len(query) > 4000:
         raise NocaError("the task text is too long (4000 characters at most)")
+    vm_start()      # the VM and NOCA's controllers on it (on demand)
     tid = time.strftime("ge-%Y%m%d-%H%M%S-") + secrets.token_hex(2)
     # never --approve-tools: every action that changes the target waits for the user's approval in God's Eye
     rc, out, err = run(f"noca task start {SANDBOX} --task-id {tid} --query {shlex.quote(query)}\n", 180)
@@ -335,6 +423,16 @@ def _call(fn, *a, **k):
 @router.get("/status")
 def api_status():
     return _call(status)
+
+
+@router.post("/vm/start")
+def api_vm_start():
+    return _call(vm_start)
+
+
+@router.post("/vm/stop")
+def api_vm_stop():
+    return _call(vm_stop)
 
 
 @router.get("/tasks")

@@ -28,6 +28,8 @@ def fake(monkeypatch, tmp_path):
     monkeypatch.setattr(noca, "run", run)
     monkeypatch.setattr(noca, "installed", lambda: True)
     monkeypatch.setattr(noca, "_store", lambda: tmp_path / "tasks.json")
+    monkeypatch.setattr(noca, "vm_state", lambda: {"state": "Running"})
+    monkeypatch.setattr(noca, "vm_start", lambda wait=240: calls.append("VM_START") or {"state": "Running"})
     return calls, out
 
 
@@ -62,6 +64,7 @@ def test_task_text_is_shell_quoted_and_never_pre_approved(fake):
     calls, out = fake
     q = 'Open "Files"; rm -rf ~ && echo $HOME `id`'
     r = noca.start_task(q)
+    assert calls[-2] == "VM_START"                                       # the VM (and its controllers) come up first
     cmd = calls[-1]
     assert f"--query {shlex.quote(q)}" in cmd and "--approve-tools" not in cmd
     assert shlex.split(cmd.strip())[-1] == q                             # bash gets the text back exactly, as one argument
@@ -114,3 +117,25 @@ def test_answer_event_lines_and_questions_from_a_real_shape(fake):
     assert lines[0].startswith("executor: Let me capture") and '-> computer {"action": "screenshot"}' in lines[0]
     assert lines[1].startswith("tool finished: computer") and lines[2] == "waiting for you: input"
     assert t["pending"][0]["question"] == "A target service is unavailable." and t["answer"] is None
+
+
+def test_vm_state_explains_the_missing_group_and_the_idle_rule(monkeypatch):
+    monkeypatch.setattr(noca, "_ps", lambda cmd, timeout=60: (1, "Get-VM : You do not have the required permission to complete this task."))
+    st = noca.vm_state()
+    assert st["state"] is None and "sign out of Windows and back in once" in st["error"]
+    monkeypatch.setattr(noca, "_ps", lambda cmd, timeout=60: (0, "Off"))
+    assert noca.vm_state() == {"state": "Off"}
+    started = []
+    monkeypatch.setattr(noca, "_ps", lambda cmd, timeout=60: (1, "Get-VM : You do not have the required permission"))
+    monkeypatch.setattr(noca, "run", lambda script, timeout=90: (1, "", "no route"))
+    with pytest.raises(noca.NocaError, match="cannot start it"):
+        noca.vm_start(wait=1)                                            # no group yet and no answer: a clear error
+    assert not started
+
+
+def test_status_says_when_the_vm_is_off(fake, monkeypatch):
+    calls, out = fake
+    out["text"] = _status_out(vms=["noca-target"], linked="noca-target")
+    monkeypatch.setattr(noca, "vm_state", lambda: {"state": "Off"})
+    s = noca.status()
+    assert s["ready"] and any("starts with the next task" in n for n in s["notes"]) and s["vm"] == {"state": "Off"}

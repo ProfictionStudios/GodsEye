@@ -55,6 +55,11 @@ pre-approved: every action that changes the VM waits for the user's Approve.
    - Then `9_connect_vm.sh <vm ip>`. It sets up the bridges (`6_vm_bridge.sh`), runs `noca vm add` (BYOVM, 172.17.0.1:2222, user `noca`, password piped from the credential store), `noca sandbox link godseye noca-target`, and runs the tests.
 10. **Models:** `noca router route update noca/planning --model qwen3.8:27b` (and the same for noca/general), then `noca sandbox config set godseye --file qwen3.8-compat.toml`.
 
+11. **The VM on demand** (the user's choice): `11_vm_on_demand.ps1` (admin, once).
+    - It adds the user to "Hyper-V Administrators" (effective at the next sign-in), makes the VM's MAC static (`00155D000200`) and starts the VM.
+    - God's Eye then starts the VM with the first task, runs `noca vm services start noca-target`, and shuts the VM down after 15 idle minutes if it started it.
+    - The bridges are set up with `6_vm_bridge.sh noca-vm`: "noca-vm" makes `stdio_tcp.py` look the VM's IP up by its MAC (`arp -a`) each time, keeping the last good one in `vm_ip.txt`.
+
 **First real task, 24 Dec 2026:** "Take a screenshot of the current desktop and describe what is visible" completed. NOCA planned it, took a screenshot through the computer controller, analysed the image, checked itself, and its description matched the VM screen exactly.
 
 ## Gotchas (measured, 23 Dec 2026)
@@ -69,4 +74,8 @@ pre-approved: every action that changes the VM waits for the user's Approve.
 - **What the VM needs.** NOCA's service deployment needs passwordless sudo, curl, systemd 250+ and systemd-creds on the target. Ubuntu 24.04 desktop has no curl by default.
 - **The credential reference is JSON.** `noca credentials put` prints `{"reference": "ncu1:..."}`; `credentials read` needs only the `ncu1:...` part, and anything else gives `credential_corrupt`.
 - **The VM's IP.** The installed Ubuntu does not report its IP to Hyper-V (no KVP daemon). Hyper-V keeps it as a "Permanent" neighbour entry on the Default Switch, or a scan for SSH on 172.30.224.0/20 finds it.
+- **After a Windows restart:**
+  - Hyper-V's Default Switch picks a new address range (172.30.224.x became 172.18.176.x), so a fixed VM IP in the bridges goes stale. That is why the bridges look the VM up by its static MAC.
+  - NOCA's controllers on the VM do not start at boot, so God's Eye starts them.
+  - The status check waits up to about 70 s for the gateway and sandbox, because WSL wakes cold.
 - **Line endings.** The scripts in this folder must keep LF line endings (`.gitattributes`). Python's `write_text` on Windows writes CRLF, which breaks bash (`set: pipefail: invalid option`).

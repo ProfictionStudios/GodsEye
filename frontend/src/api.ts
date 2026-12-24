@@ -356,7 +356,7 @@ export interface PoolStatus {
 export interface NocaStatus {
   installed: boolean; ready: boolean; problems: string[]; version?: string; setup_dir?: string;
   gateway?: any; router?: any; sandbox?: any; vms?: any[]; linked_vm?: string; routes?: { alias: string; provider: string; model: string }[];
-  services?: Record<string, string>;
+  services?: Record<string, string>; notes?: string[]; vm?: { state: string | null; error?: string };
 }
 export interface NocaTaskRow { task_id: string; query?: string; created?: number; state?: string; finished?: number }
 export interface NocaTask { task_id: string; state: string | null; status: any; events: any[]; pending: any[]; result: any; answer?: string | null; query?: string }

@@ -26,7 +26,8 @@ function StatusCard({ st, loading, reload }: { st: NocaStatus | null; loading: b
     ["Gateway (OpenShell)", st.gateway?.status === "connected", st.gateway?.status ?? "?"],
     ["Model router", !!st.router?.healthy, model ? `${model} (local Ollama)` : st.router?.healthy ? "running" : "stopped"],
     ["Sandbox", st.sandbox?.state === "ready", st.sandbox?.state ?? "missing"],
-    ["Target desktop (VM)", !!st.linked_vm, st.linked_vm ? `linked: ${st.linked_vm}` : vm ? `${vm}, not linked` : "not registered yet"],
+    ["Target desktop (VM)", !!st.linked_vm, (st.linked_vm ? `linked: ${st.linked_vm}` : vm ? `${vm}, not linked` : "not registered yet")
+      + (st.vm?.state ? ` (${st.vm.state.toLowerCase()})` : "")],
   ] : [];
   return (
     <div className="card p-4">
@@ -37,7 +38,7 @@ function StatusCard({ st, loading, reload }: { st: NocaStatus | null; loading: b
         <button className="btn btn-ghost ml-auto !py-1 text-xs" onClick={reload} disabled={loading}>
           {loading ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />} Check</button>
       </div>
-      {!st && loading && <div className="mt-2 text-[12px] text-mute">Checking NOCA (WSL takes a few seconds to wake up)...</div>}
+      {loading && <div className="mt-2 text-[12px] text-mute">Checking NOCA (after a restart WSL needs up to a minute to wake up)...</div>}
       {st && !st.installed && <div className="mt-2 text-[12px] text-warn">NOCA is not set up on this PC. Setup files: {st.setup_dir}</div>}
       {rows.length > 0 && (
         <div className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[12px]">
@@ -50,6 +51,7 @@ function StatusCard({ st, loading, reload }: { st: NocaStatus | null; loading: b
         </div>
       )}
       {st?.problems?.length ? <ul className="mt-2 list-disc pl-5 text-[11.5px] text-warn">{st.problems.map((p) => <li key={p}>{p}</li>)}</ul> : null}
+      {st?.notes?.length ? <ul className="mt-2 list-disc pl-5 text-[11.5px] text-mute">{st.notes.map((p) => <li key={p}>{p}</li>)}</ul> : null}
       {st?.version && <div className="mt-2 text-[11px] text-faint">{st.version}</div>}
     </div>
   );

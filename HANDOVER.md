@@ -1,39 +1,45 @@
 # God's Eye: handover
 
-Written automatically 2026-12-23 23:34 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
+Written automatically 2026-12-24 03:58 (a Claude Code Stop hook runs `scripts/update_handover.py` after every turn). **Read this first when you continue in a new session or another account**, then check the real state: files, database, running jobs. Everything below was read live; nothing is guessed.
 
 ## 1. Latest requests and result
 
-- **User** (2026-12-23 17:08 UTC): is it done ?
-- **User** (2026-12-23 17:08 UTC): Base directory for this skill: C:\Users\akash\AppData\Local\Claude-Data\claude_pzs8sxrjxfjjc\local-agent-mode-sessions\skills-plugin\54f4afdf-75b1-47b0-a032-853a2bed688d\bf2fe3f2-3e1a-4ec2-aea4-5c2aec317655\skills\computer-use
+- (no transcript given: run from a hook to include the conversation)
 
-# Computer use (desktop control)
+**Claude's latest message** (2026-12-23 22:28 UTC):
 
-Computer use lets Claude take screenshots of the person's desktop and control it with mouse clicks, keyboard input, and scrolling, through the Claude desktop app. Its tools are named `mcp__computer-use__*` (for example `request_access`, `screenshot`) when the session runs inside the desktop app, and `mcp__remote-devices__computer_*` (fo …
-- **User** (2026-12-23 17:09 UTC): Still installing
-- **User** (2026-12-23 18:03 UTC): Still installing
-
-**Claude's latest message** (2026-12-23 18:04 UTC):
-
-> No problem, take your time. I'm now watching the VM's network for up to 3 hours, so you don't need to send me the IP.
+> NOCA now works end to end. I installed Ubuntu in the VM myself, connected it, and its first real task finished with a correct answer.
 > 
-> When the install finishes:
-> 1. Log in to the VM.
-> 2. Open Terminal.
-> 3. Paste the setup line from before. It installs SSH and stops the screen locking.
+> **First task:** "Take a screenshot of the current desktop and describe what is visible", read-only. NOCA planned it with your local qwen3.8, took the screenshot, analysed it, checked itself, and finished. Its description matched the VM's screen exactly, down to the open Chromium window and the cursor position. The answer shows under "Result" on God's Eye's **Computer agent** page, which now reads **Status: Ready**.
 > 
-> Once SSH answers, I'll connect the VM to NOCA. One step is yours after that: typing the VM's password once, in a terminal tab I'll open for you.
+> **How I did the VM install without you:**
+> - **Password:** you chose the VM password once in a hidden prompt. It lives only in NOCA's encrypted store, and my scripts pipe it straight to where it's needed; I never saw it.
+> - **Unattended install:** I built an Ubuntu ISO that installs itself, with SSH, automatic login to the desktop, and no screen lock. It took about 50 minutes because of security updates on the slow D: drive.
+> - **Seeing the VM:** the VM window runs with admin rights, which puts it out of my reach, so you approved a small helper that only acts on this VM. It gives me the VM's screen, keys and mouse clicks.
+> 
+> **Problems fixed along the way:**
+> - **Wrong address:** NOCA's agent runs in its own network space, where "127.0.0.1" means itself, so every screenshot failed until I moved the VM bridge to Docker's address, 172.17.0.1.
+> - **gemma4 couldn't plan:** it failed NOCA's planning format three times. qwen3.8 with NOCA's compatibility settings works, and answers a click in 0.5 s without thinking.
+> - **VM prerequisites:** NOCA also needed passwordless sudo and `curl` inside the VM, which I set over SSH.
+> 
+> All 318 backend tests pass, and everything is pushed to GitHub (308d1bd). The setup scripts and every lesson are in `tools/noca/`.
+> 
+> **Not tested yet: a task that changes something in the VM.** Those pause for your **Approve / Deny** on the page. Approvals are yours, so I haven't clicked one myself. A good first try: "Open the Files app and tell me which folders are in the home folder."
+> 
+> Do you want to try one now, or leave it for later?
+> 
+> Try a task that needs your Approve?
 
 ## 2. State right now
 
 - **Backend** http://127.0.0.1:8700 is up. Jobs: 0 running, 0 queued.
 - **Git** branch `main`. Uncommitted: 
 ```
- M HANDOVER.md
  m vendor/mesh2motion-app
 ```
 - **Last commits**
 ```
+308d1bd Computer agent works end to end: unattended VM install, qwen3.8, first task done
 91cfd7f Computer agent: NVIDIA NOCA on its own Ubuntu VM, through WSL, local gemma4
 7eb5262 Textures: Hunyuan3D 2.1 Paint, a local AI painter on the approved UVs (Batch 4 part 1)
 62cef17 Textures: pad every baked map past its UV islands (Batch 5 part 1)
@@ -41,7 +47,6 @@ ff62cb3 Automatic chat model: gemma4 (about 2x faster, nearly the same quality)
 ea9e739 Dependencies list: the Ollama models in use since 15 Dec
 262a38f Legacy slider checkbox switches the sizes instantly and says what each state gives
 8553248 Thinking slider starts at 4K/8K; "Legacy slider" checkbox for the old even steps
-52e91fd Chat answers start as fast as Ollama: no per-call delays, no reloads, warm-up, streamed King draft
 ```
 - **Newest pipeline projects** (name, where it stands, id):
   - rock: Textures: Waiting for approval (`52322978a36f4452`)
